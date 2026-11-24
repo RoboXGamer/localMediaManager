@@ -1,6 +1,7 @@
 const std = @import("std");
 const assets = @import("assets.zig");
 const router = @import("router.zig");
+const profiles = @import("profile.zig");
 const tools_mod = @import("tools.zig");
 const Tools = tools_mod.Tools;
 
@@ -83,12 +84,19 @@ fn youtube(tools: Tools, arena: std.mem.Allocator, source: router.Source, browse
     const metadata = try parse(arena, result.stdout);
     const entries = field(metadata, "entries");
     var items: std.ArrayList(assets.Item) = .empty;
+    var capabilities: ?profiles.Capabilities = null;
     if (entries == .array) {
         for (entries.array.items, 1..) |entry, index| {
             if (entry == .object) try items.append(arena, try ytItem(arena, source, entry, @intCast(index)));
         }
     } else if (metadata == .object) {
-        try items.append(arena, try ytItem(arena, source, metadata, null));
+        const item = try ytItem(arena, source, metadata, null);
+        try items.append(arena, item);
+        const formats = field(metadata, "formats");
+        if (formats == .array) {
+            const streams = std.json.parseFromValueLeaky([]const profiles.Stream, arena, formats, .{ .ignore_unknown_fields = true }) catch &.{};
+            if (streams.len != 0) capabilities = .{ .source_url = item.url orelse source.url, .streams = streams };
+        }
     }
     if (items.items.len == 0) return .{ .failed = "This link did not expose any available media." };
     return .{ .ok = .{
@@ -97,6 +105,7 @@ fn youtube(tools: Tools, arena: std.mem.Allocator, source: router.Source, browse
         .source = source.url,
         .collection = entries == .array,
         .items = items.items,
+        .capabilities = capabilities,
     } };
 }
 

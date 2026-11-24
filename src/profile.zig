@@ -2,7 +2,7 @@ const std = @import("std");
 const asset = @import("assets.zig");
 
 pub const Kind = enum { video, audio, image };
-pub const Mode = enum { source, remux, encode };
+pub const Mode = enum { source, remux, encode, auto };
 pub const Container = enum { mp4, mkv, webm, mov, mp3, m4a, flac, wav, opus, ogg, aac, jpg, png, webp };
 pub const VideoCodec = enum { h264, hevc, vp9, av1 };
 pub const AudioCodec = enum { aac, mp3, opus, flac, pcm_s16le, vorbis };
@@ -74,7 +74,8 @@ pub const Profile = struct {
             },
         };
         if (!compatible) return error.InvalidProfile;
-        if (self.mode != .encode) return;
+        if (self.mode == .auto and self.kind != .video) return error.InvalidProfile;
+        if (self.mode == .remux) return;
         if (self.kind == .audio) {
             const codec: AudioCodec = switch (self.container) {
                 .mp3 => .mp3,

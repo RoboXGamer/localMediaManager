@@ -13,6 +13,25 @@ pub fn probe(tools: tool.Tools, mem: std.mem.Allocator, file: []const u8) !profi
 
 pub const Result = union(enum) { ok, failed: []const u8 };
 
+pub fn canCopyVideo(actual: profiles.Actual, container: profiles.Container) bool {
+    var video: ?[]const u8 = null;
+    var audio: ?[]const u8 = null;
+    for (actual.streams) |stream| {
+        const kind = stream.codec_type orelse continue;
+        if (std.mem.eql(u8, kind, "video") and video == null) video = stream.codec_name;
+        if (std.mem.eql(u8, kind, "audio") and audio == null) audio = stream.codec_name;
+    }
+    const codec = video orelse return false;
+    const eq = std.mem.eql;
+    return switch (container) {
+        .mkv => true,
+        .webm => (eq(u8, codec, "vp8") or eq(u8, codec, "vp9") or eq(u8, codec, "av1")) and
+            (audio == null or eq(u8, audio.?, "opus") or eq(u8, audio.?, "vorbis")),
+        .mp4, .mov => eq(u8, codec, "h264") and (audio == null or eq(u8, audio.?, "aac")),
+        else => false,
+    };
+}
+
 pub fn convert(tools: tool.Tools, mem: std.mem.Allocator, source: []const u8, destination: []const u8, profile: profiles.Profile) !Result {
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(mem, &.{ tools.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", source });

@@ -2,17 +2,17 @@
 
 A local media downloader with a Zig 0.17.0 main process, Electrobun 2.0.6, and Solid 2.0.3. Electrobun hosts the UI in the system WebView2 runtime on Windows. Vite uses Solid's native Rust JSX compiler at build time.
 
-Paste a YouTube, YouTube Music, Spotify, or Instagram link to preview its media. Select items, choose an output profile, then add them to the download queue. Open **Downloads** to watch progress or inspect the source and saved output.
+Paste a YouTube, YouTube Music, Spotify, or Instagram link to load its preview automatically. Choose Video or Audio when both are available, select a format, then download. Open **Downloads** to watch progress or inspect the source and saved output.
 
-Choose **Source format**, **Remux (stream copy)**, or **Re-encode**. Advanced settings show extractor format IDs, codecs, resolution, frame rate, HDR, language, channel count, bitrate, and size when reported. Re-encoding supports these output groups:
+The app lists the resolutions reported by the provider. Playlist items can have individual formats and resolutions. Video streams are copied when they are compatible with the selected container and encoded when required.
 
 | Media | Containers | Quality controls |
 | --- | --- | --- |
-| Video | MP4, MKV, WebM, MOV | H.264, HEVC, VP9, or AV1 where compatible, CRF or bitrate, output height, frame rate, and audio settings |
-| Audio | MP3, M4A, FLAC, WAV, Opus, Ogg, AAC | Bitrate, MP3 VBR quality, sample rate, channels, and container-specific codecs |
-| Image | JPEG, PNG, WebP | Output height and JPEG or WebP quality |
+| Video | MP4, MKV, WebM, MOV, original | Available source resolutions |
+| Audio | MP3, M4A, FLAC, WAV, Opus, Ogg, AAC | Bitrate for lossy formats |
+| Image | JPEG, PNG, WebP, original | Format |
 
-Save a default output profile for repeat work, then override individual items as needed. Pausing the queue interrupts active subprocesses and holds waiting jobs. Resuming uses partial files when the downloader supports it. The scheduler persists queue settings, jobs, and history in app-scoped SQLite. It allows two transfers and one encoder at a time.
+Pausing the queue interrupts active subprocesses and holds waiting jobs. Resuming uses partial files when the downloader supports it. The scheduler persists queue settings, jobs, and history in app-scoped SQLite. It allows two transfers and one encoder at a time.
 
 - **YouTube and YouTube Music** use yt-dlp for single videos, tracks, and lists.
 - **Instagram** uses gallery-dl for photos and mixed carousels, with a yt-dlp video fallback. Browser sessions are off by default. Choose Chrome, Edge, or Firefox only when the source requires your sign-in.

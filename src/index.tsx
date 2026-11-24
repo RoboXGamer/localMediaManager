@@ -1,16 +1,24 @@
 import "@ui-sdk/core/web.css";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { render } from "@solidjs/web";
-import { defaults, emptySnapshot, enqueueMedia, inspectMedia, loadLibrary, playMedia, queueCommand, queueState, resolveMedia, sourceNames,
+import { emptySnapshot, enqueueMedia, inspectMedia, loadLibrary, playMedia, queueCommand, queueState, resolveMedia, sourceNames,
   type Browser, type Capabilities, type Item, type Library, type MediaRecord, type OutputKind, type Playlist, type Preview, type Profile, type Scope, type Snapshot } from "./media";
 import { LibraryView, Player, type Playing } from "./library";
-import { ProfileEditor } from "./quality";
+import { DownloadOptions, downloadProfile } from "./quality";
 import { Downloads, Sidebar } from "./downloads";
 import "./style.css";
 
 const mediaKinds = { video: ["video", "audio"], track: ["audio"], photo: ["image"] } as const;
 const browserNames = { chrome: "Chrome", edge: "Microsoft Edge", firefox: "Firefox" } as const;
 const detailsText = (error: unknown) => error instanceof Error ? error.message : "The desktop engine could not complete the request.";
+
+function mediaLink(value: string) {
+  const candidate = value.trim();
+  if (/^(?:(?:www\.|m\.|music\.)?youtube\.com|youtu\.be|open\.spotify\.com|(?:www\.)?instagram\.com)\//i.test(candidate)) {
+    return `https://${candidate}`;
+  }
+  return candidate.replace(/^http:\/\//i, "https://");
+}
 
 function duration(seconds: number | null) {
   if (seconds === null) return "";
@@ -32,27 +40,30 @@ function App() {
   const [scope, setScope] = createSignal<Scope>("all");
   const [snapshot, setSnapshot] = createSignal<Snapshot>(emptySnapshot);
   const [library, setLibrary] = createSignal<Library>({ records: [], playlists: [] });
-  const [destination, setDestination] = createSignal("");
   const [playing, setPlaying] = createSignal<Playing>();
   const [url, setUrl] = createSignal("");
   const [browser, setBrowser] = createSignal<Browser>("");
   const [preview, setPreview] = createSignal<Preview>();
   const [selected, setSelected] = createSignal<Set<string>>(new Set());
-  const [profile, setProfile] = createSignal<Profile>(defaults("video"));
+  const [profile, setProfile] = createSignal<Profile>(downloadProfile("video"));
   const [overrides, setOverrides] = createSignal<Record<string, Profile>>({});
   const [editingKey, setEditingKey] = createSignal<string>();
   const [capabilities, setCapabilities] = createSignal<Record<string, Capabilities>>({});
   const [busy, setBusy] = createSignal(false);
-  const [reading, setReading] = createSignal(false);
+  const [loadingPreview, setLoadingPreview] = createSignal(false);
+  const [reading, setReading] = createSignal<Set<string>>(new Set());
   const [error, setError] = createSignal("");
   const [status, setStatus] = createSignal("");
   let input!: HTMLInputElement;
   let pollInFlight = false;
+  let previewTimer: number | undefined;
+  let requestVersion = 0;
+  let requestedLink = "";
+  onCleanup(() => window.clearTimeout(previewTimer));
 
   async function updateLibrary() {
     const result = await loadLibrary();
     setLibrary(result.library);
-    setDestination(result.destination ?? "");
   }
 
   function applySnapshot(next: Snapshot | undefined) {
@@ -101,34 +112,63 @@ function App() {
     catch (failure) { setError(detailsText(failure)); }
   }
 
-  async function inspect(event: SubmitEvent) {
-    event.preventDefault();
-    if (busy() || !url().trim()) return;
-    setBusy(true);
+  function changeLink(value: string, immediate = false) {
+    window.clearTimeout(previewTimer);
+    const link = mediaLink(value);
+    if (url() !== value || requestedLink !== link) {
+      setUrl(value);
+      setPreview(undefined);
+      setLoadingPreview(false);
+      setOverrides({});
+      setEditingKey(undefined);
+      setCapabilities({});
+      setReading(new Set<string>());
+      requestedLink = "";
+      requestVersion++;
+    }
+    if (!link || link === requestedLink) return;
     setError("");
-    setStatus("Resolving link…");
-    setPreview(undefined);
-    setOverrides({});
-    setEditingKey(undefined);
-    setCapabilities({});
+    setStatus("");
+    if (immediate) void inspect(link);
+    else if (/^https:\/\/[^/\s]+\/\S+/i.test(link)) {
+      previewTimer = window.setTimeout(() => void inspect(link), 480);
+    }
+  }
+
+  async function inspect(link: string) {
+    const version = ++requestVersion;
+    const session = browser();
+    requestedLink = link;
+    setLoadingPreview(true);
     try {
-      const result = await resolveMedia(url().trim(), browser());
-      const saved = snapshot().default_profile;
-      setProfile(saved && availableKinds(result).includes(saved.kind) ? saved : defaults(defaultKind(result)));
+      const result = await resolveMedia(link, session);
+      if (version !== requestVersion) return;
+      setProfile(downloadProfile(defaultKind(result)));
       setPreview(result);
       setSelected(new Set(result.items.map(item => item.key)));
-    } catch (failure) { setError(detailsText(failure)); }
-    finally { setBusy(false); setStatus(""); }
+      const item = result.items[0];
+      if (!result.collection && item?.kind === "video" && !item.gallery && !result.capabilities) void loadStreams(result, item);
+    } catch (failure) {
+      if (version === requestVersion) {
+        requestedLink = "";
+        setError(detailsText(failure));
+      }
+    } finally {
+      if (version === requestVersion) setLoadingPreview(false);
+    }
   }
 
   async function loadStreams(result: Preview, item: Item) {
-    setReading(true);
-    setError("");
+    if (item.kind !== "video" || item.gallery || result.capabilities || capabilities()[item.key] || reading().has(item.key)) return;
+    setReading(previous => new Set([...previous, item.key]));
     try {
       const resultStreams = await inspectMedia(result.source, item.key, browser());
       if (preview() === result) setCapabilities(previous => ({ ...previous, [item.key]: resultStreams }));
-    } catch (failure) { setError(detailsText(failure)); }
-    finally { setReading(false); }
+    } catch {
+      // The automatic quality remains usable if the provider does not list its formats.
+    } finally {
+      if (preview() === result) setReading(previous => new Set([...previous].filter(key => key !== item.key)));
+    }
   }
 
   function toggle(key: string, checked: boolean) {
@@ -152,7 +192,7 @@ function App() {
       });
       applySnapshot(reply.snapshot);
       setStatus(reply.added ? `${reply.added} ${reply.added === 1 ? "download" : "downloads"} queued.` : "The selected downloads are already queued.");
-      if (reply.added) setSelected(new Set<string>());
+      if (reply.added && preview() === result) setSelected(new Set<string>());
     } catch (failure) { setError(detailsText(failure)); }
     finally { setBusy(false); }
   }
@@ -192,97 +232,118 @@ function App() {
         <Show when={section() === "downloads"}><Downloads snapshot={snapshot()} scope={scope()} command={command} play={play} /></Show>
         <Show when={section() === "library"}><LibraryView library={library()} busy={busy()} play={play} sync={playlist => void sync(playlist.url, playlist.profile, playlist.format)} /></Show>
         <Show when={section() === "new"}>
-          <header class="heading"><h1>New download</h1></header>
-          <section class="intake" aria-label="Link preview">
-            <form onSubmit={inspect}>
-              <label for="link">Media link</label>
-              <div class="input-row">
-                <input id="link" ref={input} type="url" required maxlength={4096} autocomplete="off" placeholder="https://…"
-                  value={url()} disabled={busy()} onInput={event => setUrl(event.currentTarget.value)} />
-                <button class="primary" type="submit" disabled={busy() || !url().trim()}>Preview link</button>
+          <header class="heading intake-heading">
+            <h1>New download</h1>
+            <details class="session-options">
+              <summary>Browser session</summary>
+              <div class="session-panel">
+                <label for="browser-session">Use cookies from</label>
+                <select id="browser-session" value={browser()} disabled={busy()} onChange={event => {
+                  setBrowser(event.currentTarget.value as Browser);
+                  requestedLink = "";
+                  changeLink(url(), true);
+                }}>
+                  <option value="">No browser session</option>
+                  <For each={Object.entries(browserNames)}>{([id, name]) => <option value={id}>{name}</option>}</For>
+                </select>
               </div>
-            </form>
-            <div class="source-bar">
-              <ul class="sources" aria-label="Supported sources">
-                <For each={Object.entries(sourceNames)}>{([key, name]) => <li class={preview()?.platform === key ? "source-active" : ""}>{name}</li>}</For>
-              </ul>
-              <details class="session-options">
-                <summary>Browser session</summary>
-                <div class="session-panel"><label for="browser-session">Use cookies from</label>
-                  <select id="browser-session" value={browser()} disabled={busy()} onChange={event => {
-                    setBrowser(event.currentTarget.value as Browser); setCapabilities({});
-                  }}>
-                    <option value="">No browser session</option>
-                    <For each={Object.entries(browserNames)}>{([id, name]) => <option value={id}>{name}</option>}</For>
-                  </select>
-                </div>
-              </details>
-            </div>
-          </section>
-          <Show when={preview()} fallback={<section class="results empty empty-preview">
-            <span class="empty-icon" aria-hidden="true"><i /></span><h2>Preview media</h2><p>Paste a link to see its items and source formats.</p>
-          </section>}>
-            {value => {
-              const item = () => value().items.find(item => item.key === editingKey()) ?? (!value().collection ? value().items[0] : undefined);
-              const customizing = () => !!editingKey();
-              const selectedCount = () => value().items.filter(item => selected().has(item.key)).length;
-              const settings = () => {
-                const active = item();
-                if (!active || !customizing()) return profile();
-                return overrides()[active.key] ?? ((mediaKinds[active.kind] as readonly OutputKind[]).includes(profile().kind) ? profile() : defaults(mediaKinds[active.kind][0]));
-              };
-              return <div class="work-grid preview-grid">
-                <section class="results" aria-label="Preview items">
+            </details>
+          </header>
+          <form class="link-intake" aria-label="Media link" onSubmit={event => { event.preventDefault(); changeLink(url(), true); }}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2" />
+            </svg>
+            <input id="link" ref={input} type="text" inputmode="url" aria-label="Paste a media link" maxlength={4096} autofocus
+              autocomplete="off" spellcheck={false} placeholder="Paste a media link" value={url()}
+              onInput={event => changeLink(event.currentTarget.value)}
+              onPaste={event => {
+                const clipboard = event.clipboardData?.getData("text").trim();
+                if (!clipboard) return;
+                const link = clipboard.match(/https?:\/\/[^\s<>"]+/i)?.[0] ?? clipboard;
+                event.preventDefault();
+                changeLink(link.slice(0, 4096), true);
+              }} />
+            <Show when={loadingPreview()}><span class="link-spinner" role="status" aria-label="Loading preview" /></Show>
+            <Show when={url()}><button class="icon-button" type="button" aria-label="Clear link" title="Clear link"
+              onClick={() => { changeLink(""); input.focus(); }}>×</button></Show>
+          </form>
+          <Show when={!url()}><p class="supported-sources">YouTube · YouTube Music · Spotify · Instagram</p></Show>
+          <Show when={preview()} keyed>{value => {
+            const one = () => !value.collection ? value.items[0] : undefined;
+            const item = () => value.items.find(row => row.key === editingKey()) ?? one();
+            const selectedCount = () => value.items.filter(row => selected().has(row.key)).length;
+            const settings = () => {
+              const active = item();
+              if (!active || !editingKey()) return profile();
+              return overrides()[active.key] ?? ((mediaKinds[active.kind] as readonly OutputKind[]).includes(profile().kind) ? profile() : downloadProfile(mediaKinds[active.kind][0]));
+            };
+            return <div class="work-grid preview-grid">
+              <section class="results media-preview" aria-label="Media preview">
+                <Show when={one()} fallback={<>
                   <header class="result-header">
-                    <div><h2>{value().title}</h2><span class="source-label">{sourceNames[value().platform]} · {value().items.length} {value().items.length === 1 ? "item" : "items"}</span></div>
-                    <Show when={value().items.length > 1}><button class="quiet" type="button" disabled={busy()} onClick={() =>
-                      setSelected(selectedCount() === value().items.length ? new Set<string>() : new Set(value().items.map(item => item.key)))}>
-                      {selectedCount() === value().items.length ? "Deselect all" : "Select all"}
+                    <div><h2>{value.title}</h2><span class="source-label">{sourceNames[value.platform]} · {selectedCount()}/{value.items.length} selected</span></div>
+                    <Show when={value.items.length > 1}><button class="quiet" type="button" disabled={busy()} onClick={() =>
+                      setSelected(selectedCount() === value.items.length ? new Set<string>() : new Set(value.items.map(row => row.key)))}>
+                      {selectedCount() === value.items.length ? "Deselect all" : "Select all"}
                     </button></Show>
                   </header>
-                  <ul class="items"><For each={value().items}>{row => <li class={editingKey() === row.key ? "editing-item" : ""}>
+                  <ul class="items"><For each={value.items}>{row => <li class={editingKey() === row.key ? "editing-item" : ""}>
                     <div class="preview-row">
-                      <label class="item"><input type="checkbox" checked={selected().has(row.key)} disabled={busy()} onChange={event => toggle(row.key, event.currentTarget.checked)} />
-                        <Thumbnail item={row} /><span class="item-info"><strong>{row.title}</strong><small>{row.byline || row.kind}</small></span>
+                      <label class="item"><input type="checkbox" aria-label={row.title} checked={selected().has(row.key)} disabled={busy()} onChange={event => toggle(row.key, event.currentTarget.checked)} />
+                        <Thumbnail item={row} /><span class="item-info"><strong>{row.title}</strong><small>{row.byline}</small></span>
                         <span class="item-time">{duration(row.duration)}</span></label>
-                      <Show when={value().collection}><button type="button" class="quiet customize" aria-label={`Format settings for ${row.title}`}
-                        onClick={() => setEditingKey(row.key)}>{overrides()[row.key] ? "Custom" : "Format"}</button></Show>
+                      <button type="button" class="icon-button customize" title="Item format" aria-label={`Format for ${row.title}`}
+                        aria-pressed={editingKey() === row.key ? "true" : "false"} disabled={busy()} onClick={() => {
+                          if (editingKey() === row.key) setEditingKey(undefined);
+                          else { setEditingKey(row.key); void loadStreams(value, row); }
+                        }}>
+                        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                          <path d="M4 7h8m4 0h4M4 17h4m4 0h8m-8-3v6m4-16v6" />
+                        </svg>
+                      </button>
                     </div>
                   </li>}</For></ul>
-                </section>
-                <aside class="output export-panel">
-                  <h2>{customizing() ? "Item output" : "Save selected"}</h2>
-                  <p class="selection-count">{customizing() ? item()?.title : `${selectedCount()} selected`}</p>
-                  <Show when={customizing()}>
-                    <div class="job-actions">
-                      <button class="quiet" type="button" onClick={() => setEditingKey(undefined)}>Batch output</button>
-                      <button class="quiet" type="button" onClick={() => {
-                        const key = editingKey()!;
-                        setOverrides(previous => { const next = { ...previous }; delete next[key]; return next; });
-                        setEditingKey(undefined);
-                      }}>Use batch output</button>
-                    </div>
-                  </Show>
-                  <ProfileEditor profile={settings()} kinds={item() ? mediaKinds[item()!.kind] : availableKinds(value())}
-                    set={next => {
-                      const active = item();
-                      if (active && customizing()) setOverrides(previous => ({ ...previous, [active.key]: next }));
-                      else setProfile(next);
-                    }}
-                    disabled={busy()} batch={!item()} embeddedAudio={value().platform === "instagram"} capabilities={item() ? capabilities()[item()!.key] : undefined} loading={reading()}
-                    load={item() && !item()!.gallery ? () => void loadStreams(value(), item()!) : undefined} />
-                  <div class="save-to">Save to<p class="path">{destination() || "Downloads / Local Media Manager"}</p></div>
-                  <div class="result-actions">
-                    <button class="primary download" type="button" disabled={busy() || !selected().size} onClick={() => void add(value())}>Queue {selectedCount()} {selectedCount() === 1 ? "item" : "items"}</button>
-                    <Show when={value().collection && value().platform !== "instagram"}>
-                      <button class="quiet" type="button" disabled={busy()} onClick={() => void sync(value().source, profile())}>Sync full list</button>
-                    </Show>
-                    <button class="quiet" type="button" disabled={busy()} onClick={() => void command("queue_profile", { profile: profile() })}>Set default output</button>
+                </>}>{row => <div class="single-media">
+                  <Thumbnail item={row()} />
+                  <div>
+                    <h2>{row().title}</h2>
+                    <p>{[row().byline, sourceNames[value.platform], duration(row().duration)].filter(Boolean).join(" · ")}</p>
                   </div>
-                </aside>
-              </div>;
-            }}
-          </Show>
+                </div>}</Show>
+              </section>
+              <aside class="output export-panel" aria-label="Download options">
+                <Show when={editingKey()}>
+                  <div class="item-edit-header">
+                    <p title={item()?.title}>{item()?.title}</p>
+                    <button class="icon-button" type="button" title="Done" aria-label="Close item format" onClick={() => setEditingKey(undefined)}>✓</button>
+                  </div>
+                </Show>
+                <DownloadOptions profile={settings()} kinds={item() ? mediaKinds[item()!.kind] : availableKinds(value)}
+                  set={next => {
+                    const active = item();
+                    if (active && editingKey()) setOverrides(previous => ({ ...previous, [active.key]: next }));
+                    else setProfile(next);
+                  }}
+                  disabled={busy()} capabilities={value.capabilities ?? (item() ? capabilities()[item()!.key] : undefined)}
+                  loading={!!item() && reading().has(item()!.key)} />
+                <Show when={editingKey() && item() && overrides()[item()!.key]}>
+                  <button class="text-button" type="button" onClick={() => {
+                    const key = editingKey()!;
+                    setOverrides(previous => { const next = { ...previous }; delete next[key]; return next; });
+                    setEditingKey(undefined);
+                  }}>Use playlist settings</button>
+                </Show>
+                <div class="result-actions">
+                  <button class="primary download" type="button" disabled={busy() || !selectedCount()} onClick={() => void add(value)}>
+                    {value.collection ? `Download selected (${selectedCount()})` : "Download"}
+                  </button>
+                  <Show when={value.collection && value.platform !== "instagram"}>
+                    <button class="text-button" type="button" disabled={busy()} onClick={() => void sync(value.source, profile())}>Sync playlist</button>
+                  </Show>
+                </div>
+              </aside>
+            </div>;
+          }}</Show>
         </Show>
       </main>
     </div>

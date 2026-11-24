@@ -60,4 +60,5 @@ pub const Preview = struct {
     source: []const u8,
     collection: bool = false,
     items: []const Item,
+    capabilities: ?@import("profile.zig").Capabilities = null,
 };

@@ -65,15 +65,27 @@ pub const Store = struct {
         try self.write(arena, "library.json", library);
     }
 
-    pub fn cache(self: Store, arena: std.mem.Allocator, preview: assets.Preview) !void {
-        try self.write(arena, "preview.json", preview);
+    fn previewFile(arena: std.mem.Allocator, source: []const u8, browser: ?assets.CookieBrowser) ![]const u8 {
+        const seed = if (browser) |name| @as(u64, @backingInt(name)) + 1 else 0;
+        const slot = std.hash.Wyhash.hash(seed, source) % 32;
+        return std.fmt.allocPrint(arena, "preview-{d}.json", .{slot});
     }
 
-    pub fn cached(self: Store, arena: std.mem.Allocator) !assets.Preview {
-        return self.read(assets.Preview, arena, "preview.json") catch |err| switch (err) {
+    const CachedPreview = struct { browser: ?assets.CookieBrowser, preview: assets.Preview };
+
+    pub fn cache(self: Store, arena: std.mem.Allocator, preview: assets.Preview, browser: ?assets.CookieBrowser) !void {
+        const file = try previewFile(arena, preview.source, browser);
+        try self.write(arena, file, CachedPreview{ .browser = browser, .preview = preview });
+    }
+
+    pub fn cached(self: Store, arena: std.mem.Allocator, source: []const u8, browser: ?assets.CookieBrowser) !assets.Preview {
+        const file = try previewFile(arena, source, browser);
+        const entry = self.read(CachedPreview, arena, file) catch |err| switch (err) {
             error.FileNotFound => return error.PreviewRequired,
             else => return err,
         };
+        if (entry.browser != browser or !std.mem.eql(u8, entry.preview.source, source)) return error.PreviewRequired;
+        return entry.preview;
     }
 
     pub fn existing(self: Store, library: Library, key: []const u8, format: assets.Format) ?Record {

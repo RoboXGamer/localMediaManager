@@ -137,8 +137,7 @@ fn perform(job: *Job, mem: std.mem.Allocator) !Reply {
         .failure = "Paste a YouTube, YouTube Music, Spotify, or Instagram media link.",
     };
     if (request.action == .enqueue or request.action == .inspect) {
-        const current = try store.cached(mem);
-        if (!std.mem.eql(u8, current.source, source.url)) return error.PreviewRequired;
+        const current = try store.cached(mem, source.url, request.browser);
         if (request.action == .enqueue) return .{
             .id = id,
             .added = try scheduler.enqueue(mem, request, current),
@@ -147,6 +146,7 @@ fn perform(job: *Job, mem: std.mem.Allocator) !Reply {
         const item = for (current.items) |item| {
             if (std.mem.eql(u8, item.key, request.key)) break item;
         } else return error.InvalidItem;
+        if (current.capabilities) |capabilities| return .{ .id = id, .capabilities = capabilities };
         return switch (try job.engine.inspect(mem, source.url, item, request.browser)) {
             .failed => |failure| .{ .id = id, .failure = failure },
             .ok => |capabilities| .{ .id = id, .capabilities = capabilities },
@@ -167,7 +167,7 @@ fn perform(job: *Job, mem: std.mem.Allocator) !Reply {
         .ok => |value| value,
     };
     if (request.action == .resolve) {
-        try store.cache(mem, preview);
+        try store.cache(mem, preview, request.browser);
         return .{ .id = id, .preview = preview };
     }
     return .{

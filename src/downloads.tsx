@@ -1,7 +1,7 @@
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { fileSize, inspectMedia, sourceNames, type Browser, type Capabilities, type Job, type Scope, type Snapshot } from "./media";
-import { actualLabel, ProfileEditor, profileLabel } from "./quality";
+import { actualLabel, DownloadOptions, profileLabel } from "./quality";
 import { type Profile } from "./media";
 
 export const attention = (job: Job) => job.state === "failed" || job.state === "interrupted";
@@ -50,7 +50,6 @@ export function Downloads(props: {
   const [browser, setBrowser] = createSignal<Browser>("");
   const [streamData, setStreamData] = createSignal<Capabilities>();
   const [reading, setReading] = createSignal(false);
-  const [error, setError] = createSignal("");
   const [historyToggle, setHistoryToggle] = createSignal(false);
   const historyOpen = () => historyToggle() || props.scope === "settled" || !!query().trim();
   const filtered = createMemo(() => props.snapshot.jobs.filter(job => {
@@ -85,19 +84,22 @@ export function Downloads(props: {
     setActive(job.id);
     setEditing(undefined);
     setStreamData(undefined);
+    setReading(false);
     setBrowser(job.browser ?? "");
-    setError("");
   }
 
   async function read(job: Job) {
+    if (job.item.gallery || job.item.kind !== "video") return;
+    const session = browser();
     setReading(true);
-    setError("");
     try {
-      const output = await inspectMedia(job.source, job.item.key, browser(), job.id);
-      if (active() === job.id) setStreamData(output);
-    } catch (failure) {
-      if (active() === job.id) setError(failure instanceof Error ? failure.message : "Unable to inspect source streams.");
-    } finally { setReading(false); }
+      const output = await inspectMedia(job.source, job.item.key, session, job.id);
+      if (active() === job.id && browser() === session) setStreamData(output);
+    } catch {
+      // Retrying remains available with the automatic quality.
+    } finally {
+      if (active() === job.id && browser() === session) setReading(false);
+    }
   }
 
   function row(id: number) {
@@ -177,7 +179,6 @@ export function Downloads(props: {
               </Show>
             </dl>
             <Show when={job().error_text}><p class="notice error">{job().error_text}</p></Show>
-            <Show when={error()}><p class="notice error" role="alert">{error()}</p></Show>
             <div class="job-actions">
               <Show when={job().record}><button class="primary" type="button" onClick={() => props.play(job().record!)}>{job().item.kind === "photo" ? "View file" : "Play file"}</button></Show>
               <Show when={job().state === "queued" || job().state === "running"}>
@@ -189,16 +190,23 @@ export function Downloads(props: {
               </Show>
               <Show when={retryable(job())}>
                 <button class="primary" type="button" onClick={() => void props.command("job_retry", { job: job().id })}>Retry download</button>
-                <button class="quiet" type="button" onClick={() => setEditing(editing() ? undefined : { ...job().settings })}>Edit retry settings</button>
+                <button class="quiet" type="button" onClick={() => {
+                  if (editing()) setEditing(undefined);
+                  else { setEditing({ ...job().settings }); void read(job()); }
+                }}>Change format</button>
               </Show>
             </div>
             <Show when={editing() && retryable(job())}>
-              <label class="retry-browser">Browser session<select value={browser()} onChange={event => setBrowser(event.currentTarget.value as Browser)}>
+              <label class="retry-browser">Browser session<select value={browser()} onChange={event => {
+                setBrowser(event.currentTarget.value as Browser);
+                setStreamData(undefined);
+                void read(job());
+              }}>
                 <option value="">No browser session</option><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="firefox">Firefox</option>
               </select></label>
-              <ProfileEditor profile={editing()!} set={setEditing} kinds={job().item.kind === "photo" ? ["image"] : job().item.kind === "track" ? ["audio"] : ["video", "audio"]}
-                capabilities={streamData()} load={job().item.gallery ? undefined : () => void read(job())} loading={reading()} embeddedAudio={job().item.gallery} />
-              <button class="primary" type="button" onClick={() => void props.command("job_retry", { job: job().id, profile: editing(), browser: browser() || null }).then(() => setEditing(undefined))}>Queue with these settings</button>
+              <DownloadOptions profile={editing()!} set={setEditing} kinds={job().item.kind === "photo" ? ["image"] : job().item.kind === "track" ? ["audio"] : ["video", "audio"]}
+                capabilities={streamData()} loading={reading()} />
+              <button class="primary" type="button" onClick={() => void props.command("job_retry", { job: job().id, profile: editing(), browser: browser() || null }).then(() => setEditing(undefined))}>Retry</button>
             </Show>
           </>}
         </Show>

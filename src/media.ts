@@ -9,7 +9,7 @@ export type AudioCodec = "aac" | "mp3" | "opus" | "flac" | "pcm_s16le" | "vorbis
 export const containers = { video: ["mp4", "mkv", "webm", "mov"], audio: ["mp3", "m4a", "flac", "wav", "opus", "ogg", "aac"], image: ["jpg", "png", "webp"] } as const;
 export type Container = (typeof containers)[OutputKind][number];
 export type Profile = {
-  kind: OutputKind; mode: "source" | "remux" | "encode"; container: Container;
+  kind: OutputKind; mode: "source" | "remux" | "encode" | "auto"; container: Container;
   video_codec: Codec; audio_codec: AudioCodec; video_id: string; audio_id: string; source_url: string;
   max_height: number; max_fps: number; height: number; fps: number; crf: number; video_kbps: number;
   audio_kbps: number; audio_vbr: number | null; sample_rate: number; channels: number; image_quality: number;
@@ -45,7 +45,7 @@ export type Item = {
   key: string; title: string; kind: MediaKind; byline: string | null; thumbnail: string | null;
   duration: number | null; gallery: boolean;
 };
-export type Preview = { title: string; platform: keyof typeof sourceNames; source: string; collection: boolean; items: Item[] };
+export type Preview = { title: string; platform: keyof typeof sourceNames; source: string; collection: boolean; items: Item[]; capabilities: Capabilities | null };
 export type MediaRecord = {
   key: string; title: string; byline: string | null; kind: MediaKind; format: Format; file: string;
   lyrics: string | null; note: string | null; profile: Profile | null; actual: Actual | null; source_info: Actual | null;
