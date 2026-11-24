@@ -1,0 +1,54 @@
+pub const Platform = enum { youtube, youtube_music, instagram, spotify };
+pub const Format = enum { video, mp3, m4a, flac };
+pub const Kind = enum { video, photo, track };
+pub const CookieBrowser = enum { chrome, edge, firefox };
+pub const Action = enum { resolve, download, library, sync, playback };
+
+pub const Request = struct {
+    id: u32,
+    action: Action,
+    url: []const u8 = "",
+    key: []const u8 = "",
+    format: Format = .video,
+    browser: ?CookieBrowser = null,
+};
+
+pub const Track = struct {
+    artist: []const u8,
+    album: ?[]const u8 = null,
+    album_artist: ?[]const u8 = null,
+    genres: []const []const u8 = &.{},
+    date: ?[]const u8 = null,
+    track_number: ?u32 = null,
+    track_total: ?u32 = null,
+    disc_number: ?u32 = null,
+    disc_total: ?u32 = null,
+    isrc: ?[]const u8 = null,
+};
+
+pub const Item = struct {
+    key: []const u8,
+    title: []const u8,
+    kind: Kind = .video,
+    byline: ?[]const u8 = null,
+    thumbnail: ?[]const u8 = null,
+    duration: ?f64 = null,
+    url: ?[]const u8 = null,
+    index: ?u32 = null,
+    gallery: bool = false,
+    track: ?Track = null,
+
+    pub fn effectiveFormat(item: Item, format: Format) Format {
+        if (item.kind == .photo or item.gallery) return .video;
+        if (item.kind == .track and format == .video) return .mp3;
+        return format;
+    }
+};
+
+pub const Preview = struct {
+    title: []const u8,
+    platform: Platform,
+    source: []const u8,
+    collection: bool = false,
+    items: []const Item,
+};

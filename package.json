@@ -1,0 +1,23 @@
+{
+  "name": "local-media-manager",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "check": "tsc --noEmit",
+    "package": "pnpm build && hutch electrobun build --env=stable"
+  },
+  "dependencies": {
+    "@solidjs/signals": "2.0.3",
+    "@solidjs/web": "2.0.3",
+    "@ui-sdk/core": "0.1.0-beta.16",
+    "@ui-sdk/solid": "0.1.0-beta.16",
+    "solid-js": "2.0.3"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "typescript": "6.0.3",
+    "vite": "8.0.16"
+  }
+}
