@@ -65,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
     defer info.deinit(allocator);
     var locations = try electrobun.Paths.resolve(allocator, info.borrowed());
     defer locations.deinit(allocator);
-    bridge.init(&core, try downloader.Engine.init(electrobun.defaultIo(), init.arena.allocator(), init.environ_map, locations.downloads, locations.userData));
+    try bridge.init(&core, try downloader.Engine.init(electrobun.defaultIo(), init.arena.allocator(), init.environ_map, locations.downloads, locations.userData));
     defer bridge.deinit();
 
     const ui = try std.Thread.spawn(.{}, startUi, .{ &core, &paths });

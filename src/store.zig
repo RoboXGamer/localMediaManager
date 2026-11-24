@@ -1,5 +1,6 @@
 const std = @import("std");
 const assets = @import("assets.zig");
+const profiles = @import("profile.zig");
 
 pub const Record = struct {
     key: []const u8,
@@ -11,6 +12,9 @@ pub const Record = struct {
     duration: ?f64,
     lyrics: ?[]const u8 = null,
     note: ?[]const u8 = null,
+    profile: ?profiles.Profile = null,
+    actual: ?profiles.Actual = null,
+    source_info: ?profiles.Actual = null,
 };
 
 pub const Playlist = struct {
@@ -19,6 +23,7 @@ pub const Playlist = struct {
     format: assets.Format,
     file: []const u8,
     count: usize,
+    profile: ?profiles.Profile = null,
 };
 
 pub const Library = struct {
@@ -95,10 +100,11 @@ pub const Store = struct {
         try self.save(arena, library.*);
     }
 
-    pub fn playlist(self: Store, arena: std.mem.Allocator, library: *Library, preview: assets.Preview, format: assets.Format) !Playlist {
+    pub fn playlist(self: Store, arena: std.mem.Allocator, library: *Library, preview: assets.Preview, format: assets.Format, settings: ?profiles.Profile) !Playlist {
         const folder = try std.fs.path.join(arena, &.{ self.downloads, "Playlists" });
         try std.Io.Dir.cwd().createDirPath(self.io, folder);
-        const prefix = try stem(arena, preview.title, preview.source);
+        const identity = if (settings) |profile| try profile.identity(arena, preview.source) else preview.source;
+        const prefix = try stem(arena, preview.title, identity);
         const filename = try std.fmt.allocPrint(arena, "{s}-{s}.m3u8", .{ prefix, @tagName(format) });
         const file = try std.fs.path.join(arena, &.{ folder, filename });
         var output: std.ArrayList(u8) = .empty;
@@ -113,11 +119,11 @@ pub const Store = struct {
             count += 1;
         }
         try atomicWrite(self.io, arena, file, output.items);
-        const saved: Playlist = .{ .title = preview.title, .url = preview.source, .format = format, .file = file, .count = count };
+        const saved: Playlist = .{ .title = preview.title, .url = preview.source, .format = format, .file = file, .count = count, .profile = settings };
         var playlists: std.ArrayList(Playlist) = .empty;
         try playlists.appendSlice(arena, library.playlists);
         for (playlists.items) |*old| {
-            if (old.format == format and std.mem.eql(u8, old.url, saved.url)) {
+            if (old.format == format and std.mem.eql(u8, old.url, saved.url) and std.mem.eql(u8, old.file, saved.file)) {
                 old.* = saved;
                 library.playlists = playlists.items;
                 try self.save(arena, library.*);

@@ -2,7 +2,11 @@ pub const Platform = enum { youtube, youtube_music, instagram, spotify };
 pub const Format = enum { video, mp3, m4a, flac };
 pub const Kind = enum { video, photo, track };
 pub const CookieBrowser = enum { chrome, edge, firefox };
-pub const Action = enum { resolve, download, library, sync, playback };
+pub const Action = enum { resolve, inspect, enqueue, library, sync, playback, queue_snapshot, queue_toggle, queue_profile, job_cancel, job_retry, job_reorder };
+pub const Selection = struct {
+    key: []const u8,
+    profile: ?@import("profile.zig").Profile = null,
+};
 
 pub const Request = struct {
     id: u32,
@@ -11,6 +15,11 @@ pub const Request = struct {
     key: []const u8 = "",
     format: Format = .video,
     browser: ?CookieBrowser = null,
+    job: u64 = 0,
+    jobs: []const u64 = &.{},
+    direction: i32 = 0,
+    profile: ?@import("profile.zig").Profile = null,
+    selection: []const Selection = &.{},
 };
 
 pub const Track = struct {

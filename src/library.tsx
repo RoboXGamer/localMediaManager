@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { formats, type Library, type MediaRecord, type Playback, type Playlist } from "./media";
+import { profileLabel } from "./quality";
 
 export type Playing = { record: MediaRecord; media: Playback };
 
@@ -26,7 +27,7 @@ export function Player(props: { playing: Playing; close: () => void; previous?: 
   const caption = () => lines().filter(line => line.at <= time()).at(-1)?.text ?? "";
   const fail = () => setFailure("This file could not be played by the Windows WebView.");
   let audio!: HTMLAudioElement;
-  const isAudio = () => props.playing.record.format !== "video";
+  const isAudio = () => props.playing.record.profile ? props.playing.record.profile.kind === "audio" : props.playing.record.format !== "video";
   function toggle() {
     if (audio.paused) void audio.play().catch(fail);
     else audio.pause();
@@ -94,7 +95,7 @@ export function LibraryView(props: { library: Library; busy: boolean; play: (rec
           {record => <li class="record">
             <div>
               <strong>{record.title}</strong>
-              <small>{record.byline ? `${record.byline} · ` : ""}{record.kind === "photo" ? "Photo" : formats[record.format]}{record.lyrics ? " · Synced lyrics" : ""}</small>
+              <small>{record.byline ? `${record.byline} · ` : ""}{record.profile ? profileLabel(record.profile) : record.kind === "photo" ? "Photo" : formats[record.format]}{record.lyrics ? " · Synced lyrics" : ""}</small>
               <Show when={record.note}><small>{record.note}</small></Show>
             </div>
             <button class="quiet" type="button" disabled={props.busy} onClick={() => props.play(record)}>{record.kind === "photo" ? "View" : "Play"}</button>
@@ -106,7 +107,7 @@ export function LibraryView(props: { library: Library; busy: boolean; play: (rec
         <header class="result-header"><h2 id="playlists-heading">Synced playlists</h2></header>
         <ul class="record-list"><For each={props.library.playlists} fallback={<li class="record">No synced playlists yet.</li>}>
           {playlist => <li class="record">
-            <div><strong>{playlist.title}</strong><small>{playlist.count} files · {formats[playlist.format]} · M3U8</small></div>
+            <div><strong>{playlist.title}</strong><small>{playlist.count} files · {playlist.profile ? profileLabel(playlist.profile) : formats[playlist.format]} · M3U8</small></div>
             <button class="quiet" type="button" disabled={props.busy} onClick={() => props.sync(playlist)}>Sync again</button>
           </li>}
         </For></ul>

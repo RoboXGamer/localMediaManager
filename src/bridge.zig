@@ -4,20 +4,22 @@ const downloader = @import("downloader.zig");
 const assets = @import("assets.zig");
 const storage = @import("store.zig");
 const router = @import("router.zig");
+const profiles = @import("profile.zig");
+const queue = @import("queue.zig");
 
 const Envelope = struct { payload: struct { eventName: []const u8, detail: []const u8 } };
 const Reply = struct {
     id: u32,
     preview: ?assets.Preview = null,
-    record: ?storage.Record = null,
     library: ?storage.Library = null,
     playback: ?Playback = null,
-    sync: ?Sync = null,
+    queue_state: ?queue.Snapshot = null,
+    capabilities: ?profiles.Capabilities = null,
+    added: ?usize = null,
     destination: ?[]const u8 = null,
     failure: ?[]const u8 = null,
 };
 const Playback = struct { url: []const u8, lyrics: ?[]const u8 };
-const Sync = struct { playlist: storage.Playlist, added: usize, failed: usize, first_error: ?[]const u8 };
 const Job = struct {
     arena: std.heap.ArenaAllocator,
     request: assets.Request,
@@ -34,9 +36,10 @@ const allocator = std.heap.c_allocator;
 var core: ?*electrobun.Core = null;
 var engine: downloader.Engine = undefined;
 var core_lock: std.Io.Mutex = .init;
-var busy = std.atomic.Value(bool).init(false);
+var scheduler: queue.Scheduler = undefined;
 
-pub fn init(host: *electrobun.Core, media_engine: downloader.Engine) void {
+pub fn init(host: *electrobun.Core, media_engine: downloader.Engine) !void {
+    try scheduler.init(media_engine);
     core = host;
     engine = media_engine;
 }
@@ -44,13 +47,14 @@ pub fn init(host: *electrobun.Core, media_engine: downloader.Engine) void {
 pub fn deinit() void {
     const io = electrobun.defaultIo();
     core_lock.lockUncancelable(io);
-    defer core_lock.unlock(io);
     core = null;
+    core_lock.unlock(io);
+    scheduler.deinit();
 }
 
 pub fn receive(view: u32, message: [*:0]const u8) callconv(.c) void {
     const packet = std.mem.span(message);
-    if (packet.len > 8192) return;
+    if (packet.len > 4 * 1024 * 1024) return;
 
     const job = allocator.create(Job) catch return;
     job.* = .{ .arena = .init(allocator), .request = undefined, .engine = engine, .view = view };
@@ -61,11 +65,7 @@ pub fn receive(view: u32, message: [*:0]const u8) callconv(.c) void {
     if (!std.mem.eql(u8, envelope.payload.eventName, "host-message")) return;
     job.request = std.json.parseFromSliceLeaky(assets.Request, mem, envelope.payload.detail, .{ .allocate = .alloc_always }) catch return;
     job.engine = engine.duplicate(mem) catch return;
-    if (busy.swap(true, .acq_rel)) return;
-    const worker = std.Thread.spawn(.{}, process, .{job}) catch {
-        busy.store(false, .release);
-        return;
-    };
+    const worker = std.Thread.spawn(.{}, process, .{job}) catch return;
     handed_off = true;
     worker.detach();
 }
@@ -80,10 +80,12 @@ fn process(job: *Job) void {
             error.Timeout => "The request timed out. Try the same link again.",
             error.InvalidItem => "The selected item could not be found.",
             error.PreviewRequired => "Preview the source link again before downloading.",
+            error.JobAlreadyStarted => "This action requires a waiting or failed job.",
+            error.InvalidProfile, error.InvalidStream => "The selected output profile or stream IDs are incompatible.",
+            error.NotPlaylist => "Sync requires a supported playlist or album.",
             else => "The downloader could not complete the request. Check the source link and local download folder.",
         },
     };
-    busy.store(false, .release);
     send(job, "receiveMediaReply", result);
 }
 
@@ -101,6 +103,14 @@ fn perform(job: *Job, mem: std.mem.Allocator) !Reply {
     const request = job.request;
     const id = request.id;
     const store = job.engine.store;
+    switch (request.action) {
+        .queue_snapshot => return .{ .id = id, .queue_state = try scheduler.snapshot(mem) },
+        .queue_toggle, .queue_profile, .job_cancel, .job_retry, .job_reorder => {
+            try scheduler.command(mem, request);
+            return .{ .id = id, .queue_state = try scheduler.snapshot(mem) };
+        },
+        else => {},
+    }
     if (request.action == .library) return .{ .id = id, .library = try store.load(mem), .destination = store.downloads };
     if (request.action == .playback) {
         const library = try store.load(mem);
@@ -112,20 +122,34 @@ fn perform(job: *Job, mem: std.mem.Allocator) !Reply {
             null;
         return .{ .id = id, .playback = .{ .url = try store.playback(mem, record), .lyrics = lyrics } };
     }
+    if (request.action == .inspect and request.job != 0) {
+        const state = try scheduler.snapshot(mem);
+        const saved = for (state.jobs) |item| {
+            if (item.id == request.job) break item;
+        } else return error.InvalidItem;
+        return switch (try job.engine.inspect(mem, saved.source, saved.item, request.browser)) {
+            .failed => |failure| .{ .id = id, .failure = failure },
+            .ok => |capabilities| .{ .id = id, .capabilities = capabilities },
+        };
+    }
     const source = try router.route(mem, request.url) orelse return .{
         .id = id,
         .failure = "Paste a YouTube, YouTube Music, Spotify, or Instagram media link.",
     };
-    if (request.action == .download) {
+    if (request.action == .enqueue or request.action == .inspect) {
         const current = try store.cached(mem);
         if (!std.mem.eql(u8, current.source, source.url)) return error.PreviewRequired;
+        if (request.action == .enqueue) return .{
+            .id = id,
+            .added = try scheduler.enqueue(mem, request, current),
+            .queue_state = try scheduler.snapshot(mem),
+        };
         const item = for (current.items) |item| {
             if (std.mem.eql(u8, item.key, request.key)) break item;
         } else return error.InvalidItem;
-        var library = try store.load(mem);
-        return switch (try job.engine.download(mem, &library, source.url, item, request.format, request.browser)) {
+        return switch (try job.engine.inspect(mem, source.url, item, request.browser)) {
             .failed => |failure| .{ .id = id, .failure = failure },
-            .ok => |record| .{ .id = id, .record = record },
+            .ok => |capabilities| .{ .id = id, .capabilities = capabilities },
         };
     }
     const resolved = job.engine.resolve(mem, source, request.browser) catch |err| switch (err) {
@@ -142,41 +166,13 @@ fn perform(job: *Job, mem: std.mem.Allocator) !Reply {
         .failed => |failure| return .{ .id = id, .failure = failure },
         .ok => |value| value,
     };
-    try store.cache(mem, preview);
-    if (request.action == .resolve) return .{ .id = id, .preview = preview };
-    return syncCollection(job, mem, preview);
-}
-
-fn syncCollection(job: *Job, mem: std.mem.Allocator, preview: assets.Preview) !Reply {
-    const request = job.request;
-    const store = job.engine.store;
-    if (!preview.collection or preview.platform == .instagram) return .{
-        .id = request.id,
-        .failure = "Sync requires a YouTube playlist or Spotify album or playlist.",
-    };
-    var library = try store.load(mem);
-    var added: usize = 0;
-    var failed: usize = 0;
-    var first_error: ?[]const u8 = null;
-    for (preview.items, 1..) |item, index| {
-        if (store.existing(library, item.key, item.effectiveFormat(request.format)) != null) continue;
-        send(job, "receiveMediaProgress", .{ .id = request.id, .current = index, .total = preview.items.len, .title = item.title });
-        const result: downloader.Download = job.engine.download(mem, &library, preview.source, item, request.format, request.browser) catch .{
-            .failed = "A media item could not be saved.",
-        };
-        switch (result) {
-            .ok => added += 1,
-            .failed => |failure| {
-                failed += 1;
-                if (first_error == null) first_error = failure;
-            },
-        }
+    if (request.action == .resolve) {
+        try store.cache(mem, preview);
+        return .{ .id = id, .preview = preview };
     }
-    const playlist = try store.playlist(mem, &library, preview, request.format);
     return .{
-        .id = request.id,
-        .preview = preview,
-        .library = library,
-        .sync = .{ .playlist = playlist, .added = added, .failed = failed, .first_error = first_error },
+        .id = id,
+        .added = try scheduler.enqueue(mem, request, preview),
+        .queue_state = try scheduler.snapshot(mem),
     };
 }

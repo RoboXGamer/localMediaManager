@@ -1,4 +1,5 @@
 const std = @import("std");
+const transfer = @import("transfer.zig");
 
 pub const Tools = struct {
     io: std.Io,
@@ -7,6 +8,8 @@ pub const Tools = struct {
     spotdl: []const u8,
     ffmpeg: []const u8 = "ffmpeg.exe",
     curl: []const u8 = "curl.exe",
+    ffprobe: []const u8 = "ffprobe.exe",
+    control: ?*transfer.Control = null,
 
     pub fn init(io: std.Io, arena: std.mem.Allocator, env: *const std.process.Environ.Map) !Tools {
         return .{
@@ -18,6 +21,7 @@ pub const Tools = struct {
     }
 
     pub fn run(self: Tools, arena: std.mem.Allocator, argv: []const []const u8, seconds: i64) !std.process.RunResult {
+        if (self.control) |control| return transfer.run(arena, self.io, argv, seconds, control);
         return std.process.run(arena, self.io, .{
             .argv = argv,
             .stdout_limit = .limited(24 * 1024 * 1024),

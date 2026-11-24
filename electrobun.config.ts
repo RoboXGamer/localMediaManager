@@ -2,7 +2,7 @@ export default {
   app: {
     name: "Local Media Manager",
     identifier: "app.localmediamanager.desktop",
-    version: "0.2.0",
+    version: "0.3.0",
   },
   build: {
     mainProcess: "zig",
