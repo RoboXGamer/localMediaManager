@@ -1,10 +1,26 @@
 # Local Media Manager
 
-A local media downloader with a Zig 0.17.0 main process, Electrobun 2.0.6, and Solid 2.0.3. Electrobun hosts the UI in the system WebView2 runtime on Windows. Vite uses Solid's native Rust JSX compiler at build time.
+A Windows desktop app for downloading video, audio, and images from links and playing the saved media offline. Preview a link, pick a format and quality, and follow its progress in the download queue.
 
-Paste a YouTube, YouTube Music, Spotify, or Instagram link to load its preview automatically. Choose Video or Audio when both are available, select a format, then download. In **Downloads**, each row shows its progress and actions.
+## Download and run
 
-The app lists the resolutions reported by the provider. Playlist items can have individual formats and resolutions. Video streams are copied when they are compatible with the selected container and encoded when required.
+1. Download the [Windows x64 portable ZIP](https://github.com/RoboXGamer/localMediaManager/releases/download/v0.0.1/LocalMediaManager-v0.0.1-windows-x64-portable.zip).
+2. Extract the entire archive and run `LocalMediaManager\bin\launcher.exe`. It launches directly from the extracted folder.
+3. Install the external tools for the sources you use, then reopen the app.
+
+The desktop app uses the Microsoft Edge WebView2 Runtime. For downloads and media processing, put [FFmpeg and FFprobe](https://ffmpeg.org/download.html), Node.js 22.12 or newer, and Windows `curl.exe` on `PATH`. The provider tools can be installed separately with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
+```powershell
+uv tool install 'yt-dlp[default]'         # YouTube and YouTube Music
+uv tool install gallery-dl               # Instagram photos and carousels
+uv tool install spotdl --python 3.12      # Spotify track matching
+```
+
+The app discovers the provider tools in `%LOCALAPPDATA%\LocalMediaManager\tools`, `%USERPROFILE%\.local\bin`, and `PATH`. Downloaded files go into `Local Media Manager` in your Windows Downloads folder.
+
+## What it does
+
+Paste a YouTube, YouTube Music, Spotify, or Instagram link. The preview loads automatically, and you can pick video or audio where the source offers both. Playlist items can have individual formats and resolutions. The app copies compatible streams into the selected container and encodes when required.
 
 | Media | Containers | Quality controls |
 | --- | --- | --- |
@@ -20,19 +36,15 @@ Pausing the queue interrupts active subprocesses and holds waiting jobs. Resumin
 - **Audio post-processing** crops downloaded artwork to 1000 × 1000 and fetches available lyrics from LRCLIB. Synced lyrics are saved to `.lrc`. MP3 also gets an ID3v2.4 SYLT frame when timestamps are available.
 - **Local library** watches the download folder and its subfolders for changes. It lists supported media and playlists on disk, including files added outside the app, and uses its app-scoped metadata index for titles and source links. Sync refreshes a source collection, skips files already on disk, and writes an ordered M3U8 under `Playlists`.
 
-Downloads go to the Windows Downloads folder under `Local Media Manager`. Provider access and metadata availability depend on the source. Spotify access uses the local spotDL configuration, and Spotify's development-mode API can require a Premium app owner.
+Provider access and metadata availability depend on the source. If spotDL needs Spotify authorization, see the [spotDL configuration guide](https://spotdl.github.io/spotify-downloader/usage/#config-file).
 
-## Run locally
+## Architecture
 
-Use Windows x64 with WebView2, Node.js 22.12 or newer, pnpm, Zig 0.17.0, and Hutch 0.29.0. [FFmpeg and FFprobe](https://ffmpeg.org/download.html), Node, and Windows curl should be on PATH. Use a current yt-dlp installation with EJS for YouTube. The Zig host searches for the downloader executables in the app-specific `%LOCALAPPDATA%\LocalMediaManager\tools` directory, the default uv tool bin at `%USERPROFILE%\.local\bin`, and PATH.
+The Solid 2 and TypeScript UI is bundled by Vite and runs in Windows WebView2. Electrobun hosts the native Zig process and bridges UI commands to the download engine. SQLite stores queue settings, jobs, and history locally. The library reads media and playlists from disk and watches the download folder for changes.
 
-```powershell
-uv tool install 'yt-dlp[default]'
-uv tool install gallery-dl
-uv tool install spotdl --python 3.12
-```
+## Build from source
 
-If spotDL needs Spotify authorization, configure it using its [local configuration](https://spotdl.github.io/spotify-downloader/usage/#config-file). If Hutch was installed without modifying PATH, run `$env:Path = "$env:USERPROFILE\.hutch\bin;" + $env:Path` in the shell where you package the app.
+Use Windows x64, Node.js 22.12 or newer, pnpm, Zig 0.17.0, and Hutch 0.29.0. The project pins Electrobun 2.0.6. If Hutch was installed without modifying `PATH`, run `$env:Path = "$env:USERPROFILE\.hutch\bin;" + $env:Path` before packaging.
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -48,8 +60,6 @@ New-Item -ItemType Directory -Force build/portable | Out-Null
 tar -xf artifacts/stable-win-x64-LocalMediaManager.tar.zst -C build/portable
 & ./build/portable/LocalMediaManager/bin/launcher.exe
 ```
-
-The installer ZIP is also available under `artifacts/`.
 
 ## Project layout
 
