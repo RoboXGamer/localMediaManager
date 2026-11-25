@@ -1,5 +1,8 @@
+import MusicNote01Icon from "@hugeicons/core-free-icons/MusicNote01Icon";
+import Video01Icon from "@hugeicons/core-free-icons/Video01Icon";
 import { createMemo, For, Show } from "solid-js";
-import { containers, defaults, fileSize, type Actual, type AudioCodec, type Capabilities, type Codec, type Container, type OutputKind, type Profile } from "./media";
+import { Icon } from "./icon";
+import { containers, defaults, type AudioCodec, type Capabilities, type Codec, type Container, type OutputKind, type Profile } from "./media";
 
 const videoNames: Record<Codec, string> = { h264: "H.264 / AVC", hevc: "H.265 / HEVC", vp9: "VP9", av1: "AV1" };
 const audioNames: Record<AudioCodec, string> = { aac: "AAC", mp3: "MP3", opus: "Opus", flac: "FLAC", pcm_s16le: "PCM signed 16-bit", vorbis: "Vorbis" };
@@ -19,20 +22,6 @@ export function profileLabel(profile: Profile) {
     profile.audio_vbr !== null ? `VBR ${profile.audio_vbr}` : profile.audio_kbps ? `${profile.audio_kbps} kb/s` : null : null;
   return [profile.kind === "audio" ? "Audio" : profile.kind === "image" ? "Image" : "Video", output,
     limit ? `${profile.height ? "" : "≤ "}${limit}p` : null, rate].filter(Boolean).join(" · ");
-}
-
-export function actualLabel(actual: Actual | null | undefined) {
-  if (!actual?.streams.length) return "Unavailable";
-  const parts = actual.streams.filter(stream => !stream.disposition?.attached_pic).map(stream => [
-    stream.codec_name?.toUpperCase(), stream.width && stream.height ? `${stream.width} × ${stream.height}` : null,
-    stream.sample_rate ? `${Number(stream.sample_rate) / 1000} kHz` : null, stream.channels ? `${stream.channels} ch` : null,
-    stream.bit_rate ? `${Math.round(Number(stream.bit_rate) / 1000)} kb/s` : null,
-    stream.avg_frame_rate && !["0/0", "0/1"].includes(stream.avg_frame_rate) ? `${stream.avg_frame_rate} fps` : null,
-  ].filter(Boolean).join(" "));
-  const size = actual.format?.size ? fileSize(Number(actual.format.size)) : null;
-  const container = actual.format?.format_name;
-  const duplicate = container && actual.streams.some(stream => stream.codec_name === container);
-  return [duplicate ? null : container, ...parts, size].filter(Boolean).join(" · ") || "Unavailable";
 }
 
 export function DownloadOptions(props: {
@@ -78,11 +67,7 @@ export function DownloadOptions(props: {
         <For each={props.kinds}>{kind => <label class="media-key">
           <input type="radio" name="download-media-type" value={kind} checked={props.profile.kind === kind}
             onChange={() => props.set(downloadProfile(kind))} />
-          <span><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <Show when={kind === "video"} fallback={<path d="M9 17V6l11-2v11M9 17c0 1.3-1.5 2.5-3.2 2.5S3 18.8 3 17.7s1.4-2.2 3.1-2.2c1.5 0 2.9.5 2.9 1.5Zm11-2c0 1.3-1.5 2.5-3.2 2.5S14 16.8 14 15.7s1.4-2.2 3.1-2.2c1.5 0 2.9.5 2.9 1.5Z" />}>
-              <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m10 9 5 3-5 3Z" />
-            </Show>
-          </svg>{mediaNames[kind]}</span>
+          <span><Icon icon={kind === "video" ? Video01Icon : MusicNote01Icon} />{mediaNames[kind]}</span>
         </label>}</For>
       </div>
     </Show>

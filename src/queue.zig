@@ -19,6 +19,7 @@ pub const Job = struct {
     settings: profiles.Profile,
     browser: ?assets.CookieBrowser = null,
     state: State = .queued,
+    history_removed: bool = false,
     progress: ?transfer.Progress = null,
     error_text: ?[]const u8 = null,
     record: ?storage.Record = null,
@@ -184,6 +185,15 @@ pub const Scheduler = struct {
         if (self.closing.load(.acquire)) return error.QueueClosing;
         var state = try self.db.load(Snapshot, mem);
         switch (request.action) {
+            .job_remove_history => {
+                const job = jobById(&state, request.job) orelse return;
+                if (job.state != .completed and job.state != .cancelled) return error.HistoryEntryRequired;
+                if (!job.history_removed) {
+                    job.history_removed = true;
+                    try self.save(mem, &state);
+                }
+                return;
+            },
             .queue_profile => {
                 var profile = request.profile orelse return error.InvalidProfile;
                 profile.video_id = "";
@@ -230,6 +240,7 @@ pub const Scheduler = struct {
                                 job.browser = request.browser;
                             }
                             job.state = .queued;
+                            job.history_removed = false;
                             job.error_text = null;
                             if (job.batch) |batch_id| {
                                 for (state.batches) |*batch| if (batch.id == batch_id) {

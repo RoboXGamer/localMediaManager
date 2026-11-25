@@ -57,15 +57,15 @@ export type JobState = "queued" | "running" | "completed" | "failed" | "cancelle
 export type Job = {
   id: number; order: number; batch: number | null; source: string; platform: Preview["platform"];
   item: Item; settings: Profile; browser: Browser | null; state: JobState; error_text: string | null; record: MediaRecord | null;
-  progress: { stage: "waiting_for_download" | "resolving" | "downloading" | "waiting_for_encoder" | "converting" | "tagging"; bytes: number; total: number | null; estimated: boolean; speed: number | null; eta: number | null } | null;
+  history_removed: boolean;
+  progress: { stage: "waiting_for_download" | "resolving" | "downloading" | "waiting_for_encoder" | "converting" | "tagging"; bytes: number; total: number | null; estimated: boolean; speed: number | null; eta: number | null; fraction: number | null } | null;
 };
 export type Snapshot = {
   revision: number; paused: boolean; default_profile: Profile | null; jobs: Job[];
   batches: Array<{ id: number; title: string; playlist: Playlist | null; error_text: string | null }>;
 };
 export const emptySnapshot: Snapshot = { revision: 0, paused: false, default_profile: null, jobs: [], batches: [] };
-export type Scope = "all" | "attention" | "settled";
-type QueueAction = "queue_toggle" | "queue_profile" | "job_retry" | "job_cancel" | "job_reorder";
+type QueueAction = "queue_toggle" | "queue_profile" | "job_retry" | "job_cancel" | "job_reorder" | "job_remove_history";
 type Request = {
   action: QueueAction | "resolve" | "inspect" | "enqueue" | "sync" | "library" | "playback" | "queue_snapshot";
   url?: string; key?: string; job?: number; jobs?: number[]; direction?: number; browser?: Browser | null;
@@ -76,6 +76,7 @@ declare global {
   interface Window {
     __electrobunSendToHost?: (message: unknown) => void;
     receiveMediaReply?: (reply: Reply) => void;
+    receiveLibraryChange?: () => void;
   }
 }
 let nextId = 0;

@@ -1,6 +1,7 @@
 const std = @import("std");
 const profiles = @import("profile.zig");
 const tool = @import("tools.zig");
+const transfer = @import("transfer.zig");
 
 pub fn probe(tools: tool.Tools, mem: std.mem.Allocator, file: []const u8) !profiles.Actual {
     const result = try tools.run(mem, &.{
@@ -13,7 +14,9 @@ pub fn probe(tools: tool.Tools, mem: std.mem.Allocator, file: []const u8) !profi
 
 pub const Result = union(enum) { ok, failed: []const u8 };
 
-pub fn canCopyVideo(actual: profiles.Actual, container: profiles.Container) bool {
+const Copy = struct { video: bool = false, audio: bool = false };
+
+fn copyStreams(actual: profiles.Actual, container: profiles.Container) Copy {
     var video: ?[]const u8 = null;
     var audio: ?[]const u8 = null;
     for (actual.streams) |stream| {
@@ -21,20 +24,46 @@ pub fn canCopyVideo(actual: profiles.Actual, container: profiles.Container) bool
         if (std.mem.eql(u8, kind, "video") and video == null) video = stream.codec_name;
         if (std.mem.eql(u8, kind, "audio") and audio == null) audio = stream.codec_name;
     }
-    const codec = video orelse return false;
+    const codec = video orelse return .{};
     const eq = std.mem.eql;
     return switch (container) {
-        .mkv => true,
-        .webm => (eq(u8, codec, "vp8") or eq(u8, codec, "vp9") or eq(u8, codec, "av1")) and
-            (audio == null or eq(u8, audio.?, "opus") or eq(u8, audio.?, "vorbis")),
-        .mp4, .mov => eq(u8, codec, "h264") and (audio == null or eq(u8, audio.?, "aac")),
-        else => false,
+        .mkv => .{ .video = true, .audio = true },
+        .webm => .{
+            .video = eq(u8, codec, "vp8") or eq(u8, codec, "vp9") or eq(u8, codec, "av1"),
+            .audio = audio == null or eq(u8, audio.?, "opus") or eq(u8, audio.?, "vorbis"),
+        },
+        .mp4 => .{
+            .video = eq(u8, codec, "h264") or eq(u8, codec, "av1") or eq(u8, codec, "vp9"),
+            .audio = audio == null or eq(u8, audio.?, "aac"),
+        },
+        .mov => .{ .video = eq(u8, codec, "h264"), .audio = audio == null or eq(u8, audio.?, "aac") },
+        else => .{},
     };
 }
 
-pub fn convert(tools: tool.Tools, mem: std.mem.Allocator, source: []const u8, destination: []const u8, profile: profiles.Profile) !Result {
+pub fn convert(tools: tool.Tools, mem: std.mem.Allocator, source: []const u8, destination: []const u8, profile: profiles.Profile, actual: profiles.Actual) !Result {
+    if (tools.control) |control| {
+        const duration = if (actual.format) |format| transfer.finite(format.duration orelse "") else null;
+        control.duration_seconds = duration;
+    }
+    defer if (tools.control) |control| {
+        control.duration_seconds = null;
+    };
+    var copy = if (profile.mode == .auto) copyStreams(actual, profile.container) else Copy{};
+    if (profile.height > 0 or profile.fps > 0 or profile.video_kbps > 0) copy.video = false;
+    if (profile.sample_rate > 0 or profile.channels > 0) copy.audio = false;
+    const result = try convertWith(tools, mem, source, destination, profile, copy);
+    if (result == .failed and (copy.video or copy.audio)) {
+        if (tools.control) |control| control.report(.converting);
+        return convertWith(tools, mem, source, destination, profile, .{});
+    }
+    return result;
+}
+
+fn convertWith(tools: tool.Tools, mem: std.mem.Allocator, source: []const u8, destination: []const u8, profile: profiles.Profile, copy: Copy) !Result {
     var args: std.ArrayList([]const u8) = .empty;
     try args.appendSlice(mem, &.{ tools.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", source });
+    if (tools.control != null) try args.appendSlice(mem, &.{ "-progress", "pipe:1", "-stats_period", "0.5" });
     switch (profile.kind) {
         .image => try args.appendSlice(mem, &.{ "-map", "0:v:0", "-frames:v", "1", "-update", "1" }),
         .video => try args.appendSlice(mem, &.{ "-map", "0:v:0", "-map", "0:a:0?" }),
@@ -54,28 +83,32 @@ pub fn convert(tools: tool.Tools, mem: std.mem.Allocator, source: []const u8, de
                 else => {},
             },
             .video => {
-                const codec: []const u8 = switch (profile.video_codec) {
-                    .h264 => "libx264",
-                    .hevc => "libx265",
-                    .vp9 => "libvpx-vp9",
-                    .av1 => "libsvtav1",
-                };
-                try args.appendSlice(mem, &.{ "-c:v", codec });
-                if (profile.fps > 0) try integerOption(mem, &args, "-r", profile.fps);
-                switch (profile.video_codec) {
-                    .h264, .hevc => try args.appendSlice(mem, &.{ "-preset", "medium" }),
-                    .vp9 => try args.appendSlice(mem, &.{ "-deadline", "good", "-cpu-used", "2" }),
-                    .av1 => try args.appendSlice(mem, &.{ "-preset", "8" }),
-                }
-                if (profile.container == .mov and profile.video_codec == .hevc)
-                    try args.appendSlice(mem, &.{ "-tag:v", "hvc1" });
-                if (profile.video_kbps > 0) {
-                    try bitrate(mem, &args, "-b:v", profile.video_kbps);
+                if (copy.video) {
+                    try args.appendSlice(mem, &.{ "-c:v", "copy" });
                 } else {
-                    try integerOption(mem, &args, "-crf", profile.crf);
-                    if (profile.video_codec == .vp9) try args.appendSlice(mem, &.{ "-b:v", "0" });
+                    const codec: []const u8 = switch (profile.video_codec) {
+                        .h264 => "libx264",
+                        .hevc => "libx265",
+                        .vp9 => "libvpx-vp9",
+                        .av1 => "libsvtav1",
+                    };
+                    try args.appendSlice(mem, &.{ "-c:v", codec });
+                    if (profile.fps > 0) try integerOption(mem, &args, "-r", profile.fps);
+                    switch (profile.video_codec) {
+                        .h264, .hevc => try args.appendSlice(mem, &.{ "-preset", "medium" }),
+                        .vp9 => try args.appendSlice(mem, &.{ "-deadline", "good", "-cpu-used", "2" }),
+                        .av1 => try args.appendSlice(mem, &.{ "-preset", "8" }),
+                    }
+                    if (profile.container == .mov and profile.video_codec == .hevc)
+                        try args.appendSlice(mem, &.{ "-tag:v", "hvc1" });
+                    if (profile.video_kbps > 0) {
+                        try bitrate(mem, &args, "-b:v", profile.video_kbps);
+                    } else {
+                        try integerOption(mem, &args, "-crf", profile.crf);
+                        if (profile.video_codec == .vp9) try args.appendSlice(mem, &.{ "-b:v", "0" });
+                    }
                 }
-                try audioArgs(mem, &args, profile);
+                if (copy.audio) try args.appendSlice(mem, &.{ "-c:a", "copy" }) else try audioArgs(mem, &args, profile);
             },
             .audio => try audioArgs(mem, &args, profile),
         }

@@ -6,6 +6,7 @@ const storage = @import("store.zig");
 const router = @import("router.zig");
 const profiles = @import("profile.zig");
 const queue = @import("queue.zig");
+const library_watch = @import("library_watch.zig");
 
 const Envelope = struct { payload: struct { eventName: []const u8, detail: []const u8 } };
 const Reply = struct {
@@ -37,11 +38,14 @@ var core: ?*electrobun.Core = null;
 var engine: downloader.Engine = undefined;
 var core_lock: std.Io.Mutex = .init;
 var scheduler: queue.Scheduler = undefined;
+var library_view: ?u32 = null;
+var watcher: ?library_watch.Watch = null;
 
 pub fn init(host: *electrobun.Core, media_engine: downloader.Engine) !void {
     try scheduler.init(media_engine);
     core = host;
     engine = media_engine;
+    watcher = library_watch.Watch.start(engine.store.downloads, libraryChanged) catch null;
 }
 
 pub fn deinit() void {
@@ -49,7 +53,17 @@ pub fn deinit() void {
     core_lock.lockUncancelable(io);
     core = null;
     core_lock.unlock(io);
+    if (watcher) |watch| watch.deinit();
     scheduler.deinit();
+}
+
+fn libraryChanged() void {
+    const io = electrobun.defaultIo();
+    core_lock.lockUncancelable(io);
+    defer core_lock.unlock(io);
+    if (core) |host| if (library_view) |view| {
+        host.evaluateJavaScriptWithNoCompletion(view, "globalThis.receiveLibraryChange?.()") catch {};
+    };
 }
 
 pub fn receive(view: u32, message: [*:0]const u8) callconv(.c) void {
@@ -81,6 +95,7 @@ fn process(job: *Job) void {
             error.InvalidItem => "The selected item could not be found.",
             error.PreviewRequired => "Preview the source link again before downloading.",
             error.JobAlreadyStarted => "This action requires a waiting or failed job.",
+            error.HistoryEntryRequired => "Only completed or cancelled downloads can be removed from history.",
             error.InvalidProfile, error.InvalidStream => "The selected output profile or stream IDs are incompatible.",
             error.NotPlaylist => "Sync requires a supported playlist or album.",
             else => "The downloader could not complete the request. Check the source link and local download folder.",
@@ -105,15 +120,21 @@ fn perform(job: *Job, mem: std.mem.Allocator) !Reply {
     const store = job.engine.store;
     switch (request.action) {
         .queue_snapshot => return .{ .id = id, .queue_state = try scheduler.snapshot(mem) },
-        .queue_toggle, .queue_profile, .job_cancel, .job_retry, .job_reorder => {
+        .queue_toggle, .queue_profile, .job_cancel, .job_retry, .job_reorder, .job_remove_history => {
             try scheduler.command(mem, request);
             return .{ .id = id, .queue_state = try scheduler.snapshot(mem) };
         },
         else => {},
     }
-    if (request.action == .library) return .{ .id = id, .library = try store.load(mem), .destination = store.downloads };
+    if (request.action == .library) {
+        const io = electrobun.defaultIo();
+        core_lock.lockUncancelable(io);
+        library_view = job.view;
+        core_lock.unlock(io);
+        return .{ .id = id, .library = try store.live(mem), .destination = store.downloads };
+    }
     if (request.action == .playback) {
-        const library = try store.load(mem);
+        const library = try store.live(mem);
         const record = store.existing(library, request.key, request.format) orelse
             return .{ .id = id, .failure = "This file is missing from the download folder." };
         const lyrics = if (record.lyrics) |file|

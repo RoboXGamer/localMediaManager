@@ -1,16 +1,29 @@
 import "@ui-sdk/core/web.css";
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import FilterHorizontalIcon from "@hugeicons/core-free-icons/FilterHorizontalIcon";
+import Image01Icon from "@hugeicons/core-free-icons/Image01Icon";
+import Link01Icon from "@hugeicons/core-free-icons/Link01Icon";
+import MusicNote01Icon from "@hugeicons/core-free-icons/MusicNote01Icon";
+import Tick01Icon from "@hugeicons/core-free-icons/Tick01Icon";
+import Video01Icon from "@hugeicons/core-free-icons/Video01Icon";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { render } from "@solidjs/web";
+import { Icon } from "./icon";
 import { emptySnapshot, enqueueMedia, inspectMedia, loadLibrary, playMedia, queueCommand, queueState, resolveMedia, sourceNames,
-  type Browser, type Capabilities, type Item, type Library, type MediaRecord, type OutputKind, type Playlist, type Preview, type Profile, type Scope, type Snapshot } from "./media";
-import { LibraryView, Player, type Playing } from "./library";
+  type Browser, type Capabilities, type Item, type Library, type MediaRecord, type OutputKind, type Playlist, type Preview, type Profile, type Snapshot } from "./media";
+import { isAudioRecord, LibraryView, Player, type Playing } from "./library";
 import { DownloadOptions, downloadProfile } from "./quality";
 import { Downloads, Sidebar } from "./downloads";
 import "./style.css";
 
 const mediaKinds = { video: ["video", "audio"], track: ["audio"], photo: ["image"] } as const;
+const thumbnailIcons = { video: Video01Icon, track: MusicNote01Icon, photo: Image01Icon };
 const browserNames = { chrome: "Chrome", edge: "Microsoft Edge", firefox: "Firefox" } as const;
 const detailsText = (error: unknown) => error instanceof Error ? error.message : "The desktop engine could not complete the request.";
+
+function sameProfile(left: Profile, right: Profile) {
+  return (Object.keys(left) as (keyof Profile)[]).every(field => left[field] === right[field]);
+}
 
 function mediaLink(value: string) {
   const candidate = value.trim();
@@ -29,15 +42,56 @@ function duration(seconds: number | null) {
 function Thumbnail(props: { item: Item }) {
   const [failed, setFailed] = createSignal(false);
   return <span class={`thumbnail ${props.item.kind}`}>
-    <Show when={props.item.thumbnail && !failed()} fallback={<span aria-hidden="true">{props.item.kind === "photo" ? "▧" : "▷"}</span>}>
+    <Show when={props.item.thumbnail && !failed()} fallback={<Icon icon={thumbnailIcons[props.item.kind]} />}>
       <img src={props.item.thumbnail ?? ""} alt="" loading="lazy" referrerpolicy="no-referrer" onError={() => setFailed(true)} />
     </Show>
   </span>;
 }
 
+function flyToDownloads(count: number, from: HTMLButtonElement, to: HTMLSpanElement) {
+  if (!from.isConnected || !to.isConnected) return;
+  const start = from.getBoundingClientRect();
+  const end = to.getBoundingClientRect();
+  const x = start.left + start.width / 2;
+  const y = start.top + start.height / 2;
+  const endX = end.left + end.width / 2;
+  const endY = end.top + end.height / 2;
+  if (endY < 0 || endY > innerHeight || endX < 0 || endX > innerWidth) return;
+
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const highlight = () => to.animate(
+    [{ backgroundColor: "#f5c66b", color: "#18160e" }, { backgroundColor: "transparent" }],
+    { duration: reduced ? 450 : 280, easing: "ease-out" },
+  );
+  if (reduced || y < 0 || y > innerHeight) {
+    highlight();
+    return;
+  }
+
+  const chip = document.createElement("span");
+  chip.className = "queue-flight";
+  chip.textContent = String(count);
+  chip.setAttribute("aria-hidden", "true");
+  chip.style.left = `${x}px`;
+  chip.style.top = `${y}px`;
+  document.body.append(chip);
+  const dx = endX - x;
+  const dy = endY - y;
+  const arc = Math.min(80, y / 2, Math.abs(dx) * .16 + 22);
+  const flight = chip.animate([
+    { transform: "scale(.75)", opacity: 0, offset: 0 },
+    { transform: `translate(${dx * .06}px, ${dy * .06 - arc * .3}px) scale(1.08)`, opacity: 1, offset: .19 },
+    { transform: `translate(${dx * .55}px, ${dy * .55 - arc}px) scale(1)`, opacity: 1, offset: .58 },
+    { transform: `translate(${dx}px, ${dy}px) scale(.68)`, opacity: .85, offset: 1 },
+  ], { duration: 520, easing: "cubic-bezier(.25, .1, .24, 1)" });
+  void flight.finished.then(() => {
+    chip.remove();
+    if (to.isConnected) highlight();
+  }, () => chip.remove());
+}
+
 function App() {
   const [section, setSection] = createSignal<"new" | "downloads" | "library">("new");
-  const [scope, setScope] = createSignal<Scope>("all");
   const [snapshot, setSnapshot] = createSignal<Snapshot>(emptySnapshot);
   const [library, setLibrary] = createSignal<Library>({ records: [], playlists: [] });
   const [playing, setPlaying] = createSignal<Playing>();
@@ -54,27 +108,48 @@ function App() {
   const [reading, setReading] = createSignal<Set<string>>(new Set());
   const [error, setError] = createSignal("");
   const [status, setStatus] = createSignal("");
+  const [queueAnnouncement, setQueueAnnouncement] = createSignal("");
   let input!: HTMLInputElement;
+  let downloadCount!: HTMLSpanElement;
   let pollInFlight = false;
+  let libraryUpdating = false;
+  let libraryDirty = false;
   let previewTimer: number | undefined;
   let requestVersion = 0;
   let requestedLink = "";
   onCleanup(() => window.clearTimeout(previewTimer));
 
   async function updateLibrary() {
-    const result = await loadLibrary();
-    setLibrary(result.library);
+    libraryDirty = true;
+    if (libraryUpdating) return;
+    libraryUpdating = true;
+    try {
+      while (libraryDirty) {
+        libraryDirty = false;
+        try { setLibrary((await loadLibrary()).library); }
+        catch (failure) { if (section() === "library") setError(detailsText(failure)); }
+      }
+    } finally { libraryUpdating = false; }
   }
+
+  const updateVisibleLibrary = () => { if (section() === "library" || playing()) void updateLibrary(); };
 
   function applySnapshot(next: Snapshot | undefined) {
     if (!next || next.revision < snapshot().revision) return;
     const revised = next.revision !== snapshot().revision;
     setSnapshot(next);
-    if (revised) void updateLibrary().catch(() => undefined);
+    if (revised) updateVisibleLibrary();
   }
 
   if (window.__electrobunSendToHost) {
-    void updateLibrary().catch(failure => setError(detailsText(failure)));
+    window.receiveLibraryChange = updateVisibleLibrary;
+    window.addEventListener("focus", updateVisibleLibrary);
+    const libraryTimer = window.setInterval(updateVisibleLibrary, 15_000);
+    onCleanup(() => {
+      delete window.receiveLibraryChange;
+      window.removeEventListener("focus", updateVisibleLibrary);
+      window.clearInterval(libraryTimer);
+    });
     const tick = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
@@ -92,18 +167,12 @@ function App() {
   const availableKinds = (result: Preview): readonly OutputKind[] => result.items.every(item => item.kind === "photo") ? ["image"] :
     result.platform === "spotify" ? ["audio"] : ["video", "audio"];
 
-  function navigate(next: "new" | "library") {
+  function navigate(next: "new" | "downloads" | "library") {
     setSection(next);
     setError("");
     setStatus("");
     if (next === "new") queueMicrotask(() => input?.focus());
-    if (next === "library" && window.__electrobunSendToHost) void updateLibrary().catch(failure => setError(detailsText(failure)));
-  }
-
-  function open(scope: Scope) {
-    setScope(scope);
-    setSection("downloads");
-    setError("");
+    if (next === "library" && window.__electrobunSendToHost) void updateLibrary();
   }
 
   async function command(...args: Parameters<typeof queueCommand>) {
@@ -180,19 +249,24 @@ function App() {
     });
   }
 
-  async function add(result: Preview) {
-    if (busy() || !selected().size) return;
+  async function add(result: Preview, items: Item[], button: HTMLButtonElement) {
+    if (busy() || !items.length) return;
     setBusy(true);
     setStatus("");
+    setQueueAnnouncement("");
     setError("");
     try {
       const reply = await enqueueMedia({
         url: result.source, browser: browser(), profile: profile(),
-        selection: [...selected()].map(key => ({ key, profile: overrides()[key] })),
+        selection: items.map(item => ({ key: item.key, profile: overrides()[item.key] })),
       });
       applySnapshot(reply.snapshot);
-      setStatus(reply.added ? `${reply.added} ${reply.added === 1 ? "download" : "downloads"} queued.` : "The selected downloads are already queued.");
-      if (reply.added && preview() === result) setSelected(new Set<string>());
+      if (reply.added) {
+        setQueueAnnouncement(`${reply.added} ${reply.added === 1 ? "download" : "downloads"} queued.`);
+        flyToDownloads(reply.added, button, downloadCount);
+      } else {
+        setStatus("The selected downloads are already queued.");
+      }
     } catch (failure) { setError(detailsText(failure)); }
     finally { setBusy(false); }
   }
@@ -205,7 +279,7 @@ function App() {
     try {
       const reply = await enqueueMedia({ url, browser: browser(), profile: settings ?? undefined, format: legacy }, true);
       applySnapshot(reply.snapshot);
-      open("all");
+      navigate("downloads");
       setStatus(`${reply.added} playlist items queued. The M3U8 is written once the queue finishes the batch.`);
     } catch (failure) { setStatus(""); setError(detailsText(failure)); }
     finally { setBusy(false); }
@@ -213,23 +287,27 @@ function App() {
 
   async function play(record: MediaRecord) {
     setError("");
-    try { setPlaying({ record, media: await playMedia(record) }); }
+    try {
+      setPlaying({ record, media: await playMedia(record) });
+      updateVisibleLibrary();
+    }
     catch (failure) { setError(detailsText(failure)); }
   }
 
   function adjacent(file: MediaRecord, step: number) {
-    const audio = library().records.filter(record => record.profile?.kind === "audio" || record.format !== "video");
+    const audio = library().records.filter(isAudioRecord);
     const index = audio.findIndex(record => record.file === file.file);
     return index === -1 ? undefined : audio[index + step];
   }
 
   return <div class="app transfer-app">
     <div class="workspace-shell">
-      <Sidebar section={section()} scope={scope()} snapshot={snapshot()} navigate={navigate} open={open} />
+      <Sidebar section={section()} snapshot={snapshot()} navigate={navigate} downloadCountRef={element => { downloadCount = element; }} />
       <main class="workspace">
+        <span class="visually-hidden" role="status">{queueAnnouncement()}</span>
         <Show when={status()}><p class="notice workspace-notice" role="status">{status()}</p></Show>
         <Show when={error()}><p class="notice error workspace-notice" role="alert">{error()}</p></Show>
-        <Show when={section() === "downloads"}><Downloads snapshot={snapshot()} scope={scope()} command={command} play={play} /></Show>
+        <Show when={section() === "downloads"}><Downloads snapshot={snapshot()} command={command} play={play} /></Show>
         <Show when={section() === "library"}><LibraryView library={library()} busy={busy()} play={play} sync={playlist => void sync(playlist.url, playlist.profile, playlist.format)} /></Show>
         <Show when={section() === "new"}>
           <header class="heading intake-heading">
@@ -250,9 +328,7 @@ function App() {
             </details>
           </header>
           <form class="link-intake" aria-label="Media link" onSubmit={event => { event.preventDefault(); changeLink(url(), true); }}>
-            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2" />
-            </svg>
+            <Icon icon={Link01Icon} />
             <input id="link" ref={input} type="text" inputmode="url" aria-label="Paste a media link" maxlength={4096} autofocus
               autocomplete="off" spellcheck={false} placeholder="Paste a media link" value={url()}
               onInput={event => changeLink(event.currentTarget.value)}
@@ -265,13 +341,30 @@ function App() {
               }} />
             <Show when={loadingPreview()}><span class="link-spinner" role="status" aria-label="Loading preview" /></Show>
             <Show when={url()}><button class="icon-button" type="button" aria-label="Clear link" title="Clear link"
-              onClick={() => { changeLink(""); input.focus(); }}>×</button></Show>
+              onClick={() => { changeLink(""); input.focus(); }}><Icon icon={Cancel01Icon} /></button></Show>
           </form>
           <Show when={!url()}><p class="supported-sources">YouTube · YouTube Music · Spotify · Instagram</p></Show>
           <Show when={preview()} keyed>{value => {
             const one = () => !value.collection ? value.items[0] : undefined;
             const item = () => value.items.find(row => row.key === editingKey()) ?? one();
-            const selectedCount = () => value.items.filter(row => selected().has(row.key)).length;
+            const selectedItems = createMemo(() => value.items.filter(row => selected().has(row.key)));
+            const selectedCount = () => selectedItems().length;
+            const availableItems = createMemo(() => {
+              const pending = new Map<string, Profile[]>();
+              for (const job of snapshot().jobs) {
+                if (job.state !== "queued" && job.state !== "running") continue;
+                const profiles = pending.get(job.item.key) ?? [];
+                profiles.push(job.settings);
+                pending.set(job.item.key, profiles);
+              }
+              return selectedItems().filter(row => {
+                const requested = overrides()[row.key] ?? profile();
+                // Match the default output the scheduler applies to photos and music tracks.
+                const settings = row.kind === "photo" && requested.kind !== "image" ? downloadProfile("image") :
+                  row.kind === "track" && requested.kind !== "audio" ? downloadProfile("audio") : requested;
+                return !pending.get(row.key)?.some(existing => sameProfile(settings, existing));
+              });
+            });
             const settings = () => {
               const active = item();
               if (!active || !editingKey()) return profile();
@@ -297,9 +390,7 @@ function App() {
                           if (editingKey() === row.key) setEditingKey(undefined);
                           else { setEditingKey(row.key); void loadStreams(value, row); }
                         }}>
-                        <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-                          <path d="M4 7h8m4 0h4M4 17h4m4 0h8m-8-3v6m4-16v6" />
-                        </svg>
+                        <Icon icon={FilterHorizontalIcon} />
                       </button>
                     </div>
                   </li>}</For></ul>
@@ -315,7 +406,7 @@ function App() {
                 <Show when={editingKey()}>
                   <div class="item-edit-header">
                     <p title={item()?.title}>{item()?.title}</p>
-                    <button class="icon-button" type="button" title="Done" aria-label="Close item format" onClick={() => setEditingKey(undefined)}>✓</button>
+                    <button class="icon-button" type="button" title="Done" aria-label="Close item format" onClick={() => setEditingKey(undefined)}><Icon icon={Tick01Icon} /></button>
                   </div>
                 </Show>
                 <DownloadOptions profile={settings()} kinds={item() ? mediaKinds[item()!.kind] : availableKinds(value)}
@@ -334,8 +425,9 @@ function App() {
                   }}>Use playlist settings</button>
                 </Show>
                 <div class="result-actions">
-                  <button class="primary download" type="button" disabled={busy() || !selectedCount()} onClick={() => void add(value)}>
-                    {value.collection ? `Download selected (${selectedCount()})` : "Download"}
+                  <button class="primary download" type="button" disabled={busy() || !availableItems().length}
+                    onClick={event => void add(value, availableItems(), event.currentTarget)}>
+                    {selectedCount() && !availableItems().length ? "In queue" : value.collection ? `Download selected (${availableItems().length})` : "Download"}
                   </button>
                   <Show when={value.collection && value.platform !== "instagram"}>
                     <button class="text-button" type="button" disabled={busy()} onClick={() => void sync(value.source, profile())}>Sync playlist</button>

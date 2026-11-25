@@ -104,9 +104,7 @@ pub const Engine = struct {
             const leaf = try std.fmt.allocPrint(mem, "{s}.converted.{s}", .{ name, @tagName(settings.container) });
             const path = try std.fs.path.join(mem, &.{ folder, leaf });
             converted = path;
-            var processing = settings;
-            if (settings.mode == .auto) processing.mode = if (export_media.canCopyVideo(source_info, settings.container)) .remux else .encode;
-            switch (try export_media.convert(self.tools, mem, prepared, path, processing)) {
+            switch (try export_media.convert(self.tools, mem, prepared, path, settings, source_info)) {
                 .failed => |error_text| return .{ .failed = error_text },
                 .ok => prepared = path,
             }

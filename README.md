@@ -2,7 +2,7 @@
 
 A local media downloader with a Zig 0.17.0 main process, Electrobun 2.0.6, and Solid 2.0.3. Electrobun hosts the UI in the system WebView2 runtime on Windows. Vite uses Solid's native Rust JSX compiler at build time.
 
-Paste a YouTube, YouTube Music, Spotify, or Instagram link to load its preview automatically. Choose Video or Audio when both are available, select a format, then download. Open **Downloads** to watch progress or inspect the source and saved output.
+Paste a YouTube, YouTube Music, Spotify, or Instagram link to load its preview automatically. Choose Video or Audio when both are available, select a format, then download. In **Downloads**, each row shows its progress and actions.
 
 The app lists the resolutions reported by the provider. Playlist items can have individual formats and resolutions. Video streams are copied when they are compatible with the selected container and encoded when required.
 
@@ -18,7 +18,7 @@ Pausing the queue interrupts active subprocesses and holds waiting jobs. Resumin
 - **Instagram** uses gallery-dl for photos and mixed carousels, with a yt-dlp video fallback. Browser sessions are off by default. Choose Chrome, Edge, or Firefox only when the source requires your sign-in.
 - **Spotify** uses spotDL to resolve tracks, albums, and playlists, then match selected tracks against YouTube Music. The app keeps Spotify's title, artists, album, track and disc numbers, artwork, and available tags.
 - **Audio post-processing** crops downloaded artwork to 1000 × 1000 and fetches available lyrics from LRCLIB. Synced lyrics are saved to `.lrc`. MP3 also gets an ID3v2.4 SYLT frame when timestamps are available.
-- **Local library** indexes successful downloads in an app-scoped JSON store. Its player opens cached local file links and displays synced lyrics during playback. Sync refreshes a source collection, skips files already on disk, and writes an ordered M3U8 under `Playlists`.
+- **Local library** watches the download folder and its subfolders for changes. It lists supported media and playlists on disk, including files added outside the app, and uses its app-scoped metadata index for titles and source links. Sync refreshes a source collection, skips files already on disk, and writes an ordered M3U8 under `Playlists`.
 
 Downloads go to the Windows Downloads folder under `Local Media Manager`. Provider access and metadata availability depend on the source. Spotify access uses the local spotDL configuration, and Spotify's development-mode API can require a Premium app owner.
 

@@ -65,6 +65,88 @@ pub const Store = struct {
         try self.write(arena, "library.json", library);
     }
 
+    pub fn live(self: Store, arena: std.mem.Allocator) !Library {
+        const folder = std.Io.Dir.openDirAbsolute(self.io, self.downloads, .{ .iterate = true }) catch |err| switch (err) {
+            error.FileNotFound => return .{},
+            else => return err,
+        };
+        defer folder.close(self.io);
+        const saved = try self.load(arena);
+        var indexed: std.StringHashMapUnmanaged(Record) = .empty;
+        var indexed_playlists: std.StringHashMapUnmanaged(Playlist) = .empty;
+        for (saved.records) |record| try indexed.put(arena, record.file, record);
+        for (saved.playlists) |playlist_record| try indexed_playlists.put(arena, playlist_record.file, playlist_record);
+
+        var records: std.ArrayList(Record) = .empty;
+        var playlists: std.ArrayList(Playlist) = .empty;
+        var paths: std.StringHashMapUnmanaged(void) = .empty;
+        var walker = try folder.walkSelectively(arena);
+        defer {
+            while (walker.stack.items.len != 0) walker.leave(self.io);
+            walker.deinit();
+        }
+        while (true) {
+            const entry = (walker.next(self.io) catch |err| switch (err) {
+                error.AccessDenied, error.PermissionDenied => continue,
+                else => return err,
+            }) orelse break;
+            if (entry.kind == .directory and !std.ascii.eqlIgnoreCase(entry.basename, ".partials")) {
+                walker.enter(self.io, entry) catch |err| switch (err) {
+                    error.AccessDenied, error.FileNotFound, error.NotDir => {},
+                    else => return err,
+                };
+            }
+            if (entry.kind != .file or !std.unicode.utf8ValidateSlice(entry.path)) continue;
+            const extension = std.fs.path.extension(entry.basename);
+            const path = try std.fs.path.join(arena, &.{ self.downloads, entry.path });
+            const indexed_record = indexed.get(path);
+            const kind = if (indexed_record) |record| record.kind else fileKind(extension);
+            const is_playlist = extensionIs(extension, &.{ ".m3u", ".m3u8" });
+            if (kind == null and !is_playlist) continue;
+            if (is_playlist) {
+                try playlists.append(arena, indexed_playlists.get(path) orelse .{
+                    .title = try arena.dupe(u8, std.fs.path.stem(entry.basename)),
+                    .url = "",
+                    .format = .video,
+                    .file = path,
+                    .count = 0,
+                });
+                continue;
+            }
+            try paths.put(arena, try std.ascii.allocLowerString(arena, path), {});
+            var record = indexed_record orelse Record{
+                .key = try std.fmt.allocPrint(arena, "local:{s}", .{entry.path}),
+                .format = fileFormat(extension),
+                .file = path,
+                .title = try arena.dupe(u8, std.fs.path.stem(entry.basename)),
+                .byline = null,
+                .kind = kind.?,
+                .duration = null,
+            };
+            const sidecar = try std.fmt.allocPrint(arena, "{s}.lrc", .{path[0 .. path.len - extension.len]});
+            record.lyrics = if (std.Io.Dir.accessAbsolute(self.io, sidecar, .{})) |_| sidecar else |_| null;
+            try records.append(arena, record);
+        }
+        for (playlists.items) |*entry| entry.count = try self.countPlaylist(arena, entry.file, paths);
+        return .{ .records = records.items, .playlists = playlists.items };
+    }
+
+    fn countPlaylist(self: Store, arena: std.mem.Allocator, file: []const u8, paths: std.StringHashMapUnmanaged(void)) !usize {
+        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, file, arena, .limited(2 * 1024 * 1024)) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return 0,
+        };
+        var lines = std.mem.splitScalar(u8, if (std.mem.startsWith(u8, bytes, "\xef\xbb\xbf")) bytes[3..] else bytes, '\n');
+        var count: usize = 0;
+        while (lines.next()) |line| {
+            const entry = std.mem.trim(u8, line, " \t\r");
+            if (entry.len == 0 or entry[0] == '#' or std.mem.find(u8, entry, "://") != null) continue;
+            const resolved = try std.fs.path.resolve(arena, &.{ std.fs.path.dirname(file).?, entry });
+            if (paths.contains(try std.ascii.allocLowerString(arena, resolved))) count += 1;
+        }
+        return count;
+    }
+
     fn previewFile(arena: std.mem.Allocator, source: []const u8, browser: ?assets.CookieBrowser) ![]const u8 {
         const seed = if (browser) |name| @as(u64, @backingInt(name)) + 1 else 0;
         const slot = std.hash.Wyhash.hash(seed, source) % 32;
@@ -150,7 +232,13 @@ pub const Store = struct {
 
     pub fn playback(self: Store, arena: std.mem.Allocator, record: Record) ![]const u8 {
         const extension = std.fs.path.extension(record.file);
-        const leaf = try std.fmt.allocPrint(arena, "{x}{s}", .{ std.hash.Wyhash.hash(0, record.file), extension });
+        const stat = try std.Io.Dir.cwd().statFile(self.io, record.file, .{});
+        var hash = std.hash.Wyhash.init(0);
+        hash.update(record.file);
+        hash.update(std.mem.asBytes(&stat.inode));
+        hash.update(std.mem.asBytes(&stat.size));
+        hash.update(std.mem.asBytes(&stat.mtime.nanoseconds));
+        const leaf = try std.fmt.allocPrint(arena, "{x}{s}", .{ hash.final(), extension });
         const dir = try std.fs.path.join(arena, &.{ self.data, "playback" });
         const path = try std.fs.path.join(arena, &.{ dir, leaf });
         const cwd = std.Io.Dir.cwd();
@@ -162,6 +250,25 @@ pub const Store = struct {
         return std.fmt.allocPrint(arena, "appdata://playback/{s}", .{leaf});
     }
 };
+
+fn extensionIs(extension: []const u8, choices: []const []const u8) bool {
+    for (choices) |choice| if (std.ascii.eqlIgnoreCase(extension, choice)) return true;
+    return false;
+}
+
+fn fileKind(extension: []const u8) ?assets.Kind {
+    if (extensionIs(extension, &.{ ".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus" })) return .track;
+    if (extensionIs(extension, &.{ ".mp4", ".mov", ".webm", ".mkv", ".m4v" })) return .video;
+    if (extensionIs(extension, &.{ ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp" })) return .photo;
+    return null;
+}
+
+fn fileFormat(extension: []const u8) assets.Format {
+    if (std.ascii.eqlIgnoreCase(extension, ".m4a")) return .m4a;
+    if (std.ascii.eqlIgnoreCase(extension, ".flac")) return .flac;
+    if (std.ascii.eqlIgnoreCase(extension, ".mp3")) return .mp3;
+    return .video;
+}
 
 pub fn cleanTitle(arena: std.mem.Allocator, title: []const u8) ![]const u8 {
     const max = @min(title.len, 100);

@@ -1,8 +1,19 @@
+import Cancel01Icon from "@hugeicons/core-free-icons/Cancel01Icon";
+import Image01Icon from "@hugeicons/core-free-icons/Image01Icon";
+import MusicNote01Icon from "@hugeicons/core-free-icons/MusicNote01Icon";
+import NextIcon from "@hugeicons/core-free-icons/NextIcon";
+import PauseIcon from "@hugeicons/core-free-icons/PauseIcon";
+import PlayIcon from "@hugeicons/core-free-icons/PlayIcon";
+import PreviousIcon from "@hugeicons/core-free-icons/PreviousIcon";
+import Video01Icon from "@hugeicons/core-free-icons/Video01Icon";
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { Icon } from "./icon";
 import { formats, type Library, type MediaRecord, type Playback, type Playlist } from "./media";
 import { profileLabel } from "./quality";
 
 export type Playing = { record: MediaRecord; media: Playback };
+export const isAudioRecord = (record: MediaRecord) => record.profile ? record.profile.kind === "audio" : record.kind === "track" || record.format !== "video";
+const extension = (file: string) => file.split(".").at(-1)?.toUpperCase();
 
 function timestamp(seconds: number) {
   const whole = Math.max(0, Math.floor(seconds));
@@ -27,7 +38,7 @@ export function Player(props: { playing: Playing; close: () => void; previous?: 
   const caption = () => lines().filter(line => line.at <= time()).at(-1)?.text ?? "";
   const fail = () => setFailure("This file could not be played by the Windows WebView.");
   let audio!: HTMLAudioElement;
-  const isAudio = () => props.playing.record.profile ? props.playing.record.profile.kind === "audio" : props.playing.record.format !== "video";
+  const isAudio = () => isAudioRecord(props.playing.record);
   function toggle() {
     if (audio.paused) void audio.play().catch(fail);
     else audio.pause();
@@ -37,7 +48,7 @@ export function Player(props: { playing: Playing; close: () => void; previous?: 
     <Show when={failure()}><p class="notice error" role="alert">{failure()}</p></Show>
     <div class="player-bar">
       <div class="now-playing">
-        <span class="player-icon" aria-hidden="true">{isAudio() ? "♫" : "▷"}</span>
+        <span class="player-icon"><Icon icon={isAudio() ? MusicNote01Icon : props.playing.record.kind === "photo" ? Image01Icon : Video01Icon} /></span>
         <div><h2>{props.playing.record.title}</h2><span>{props.playing.record.byline || "Local file"}</span></div>
       </div>
       <Show when={isAudio()}>
@@ -47,10 +58,10 @@ export function Player(props: { playing: Playing; close: () => void; previous?: 
           onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onEnded={() => setPaused(true)} />
         <div class="transport">
           <button class="icon-button" type="button" title="Previous track" aria-label="Previous track" disabled={props.busy || !props.previous}
-            onClick={() => { if (props.previous) props.play(props.previous); }}>‹</button>
-          <button class="play-toggle" type="button" aria-label={paused() ? "Play" : "Pause"} onClick={toggle}>{paused() ? "▶" : "Ⅱ"}</button>
+            onClick={() => { if (props.previous) props.play(props.previous); }}><Icon icon={PreviousIcon} /></button>
+          <button class="play-toggle" type="button" aria-label={paused() ? "Play" : "Pause"} onClick={toggle}><Icon icon={paused() ? PlayIcon : PauseIcon} /></button>
           <button class="icon-button" type="button" title="Next track" aria-label="Next track" disabled={props.busy || !props.next}
-            onClick={() => { if (props.next) props.play(props.next); }}>›</button>
+            onClick={() => { if (props.next) props.play(props.next); }}><Icon icon={NextIcon} /></button>
         </div>
         <div class="timeline">
           <span>{timestamp(time())}</span>
@@ -59,7 +70,7 @@ export function Player(props: { playing: Playing; close: () => void; previous?: 
           <span>{timestamp(duration())}</span>
         </div>
       </Show>
-      <button class="icon-button close-player" type="button" aria-label="Close player" title="Close player" onClick={props.close}>×</button>
+      <button class="icon-button close-player" type="button" aria-label="Close player" title="Close player" onClick={props.close}><Icon icon={Cancel01Icon} /></button>
     </div>
     <Show when={!isAudio()}><div class="player-body">
       <Switch>
@@ -95,7 +106,7 @@ export function LibraryView(props: { library: Library; busy: boolean; play: (rec
           {record => <li class="record">
             <div>
               <strong>{record.title}</strong>
-              <small>{record.byline ? `${record.byline} · ` : ""}{record.profile ? profileLabel(record.profile) : record.kind === "photo" ? "Photo" : formats[record.format]}{record.lyrics ? " · Synced lyrics" : ""}</small>
+              <small>{record.byline ? `${record.byline} · ` : ""}{record.profile ? profileLabel(record.profile) : extension(record.file)}{record.lyrics ? " · Synced lyrics" : ""}</small>
               <Show when={record.note}><small>{record.note}</small></Show>
             </div>
             <button class="quiet" type="button" disabled={props.busy} onClick={() => props.play(record)}>{record.kind === "photo" ? "View" : "Play"}</button>
@@ -104,11 +115,11 @@ export function LibraryView(props: { library: Library; busy: boolean; play: (rec
       </ul>
     </section>
       <section class="results" aria-labelledby="playlists-heading">
-        <header class="result-header"><h2 id="playlists-heading">Synced playlists</h2></header>
-        <ul class="record-list"><For each={props.library.playlists} fallback={<li class="record">No synced playlists yet.</li>}>
+        <header class="result-header"><h2 id="playlists-heading">Playlists</h2></header>
+        <ul class="record-list"><For each={props.library.playlists} fallback={<li class="record">No playlists yet.</li>}>
           {playlist => <li class="record">
-            <div><strong>{playlist.title}</strong><small>{playlist.count} files · {playlist.profile ? profileLabel(playlist.profile) : formats[playlist.format]} · M3U8</small></div>
-            <button class="quiet" type="button" disabled={props.busy} onClick={() => props.sync(playlist)}>Sync again</button>
+            <div><strong>{playlist.title}</strong><small>{playlist.count} {playlist.count === 1 ? "file" : "files"} · {playlist.url ? `${playlist.profile ? profileLabel(playlist.profile) : formats[playlist.format]} · ` : ""}{extension(playlist.file)}</small></div>
+            <Show when={playlist.url}><button class="quiet" type="button" disabled={props.busy} onClick={() => props.sync(playlist)}>Sync again</button></Show>
           </li>}
         </For></ul>
       </section>

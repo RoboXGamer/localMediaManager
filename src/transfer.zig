@@ -9,16 +9,29 @@ extern "kernel32" fn ResumeThread(win.HANDLE) callconv(.winapi) u32;
 extern "kernel32" fn CloseHandle(win.HANDLE) callconv(.winapi) win.BOOL;
 
 pub const Stage = enum { waiting_for_download, resolving, downloading, waiting_for_encoder, converting, tagging };
-pub const Progress = struct { stage: Stage, bytes: u64 = 0, total: ?u64 = null, estimated: bool = false, speed: ?f64 = null, eta: ?f64 = null };
+pub const Progress = struct {
+    stage: Stage,
+    bytes: u64 = 0,
+    total: ?u64 = null,
+    estimated: bool = false,
+    speed: ?f64 = null,
+    eta: ?f64 = null,
+    fraction: ?f64 = null,
+};
 pub const Control = struct {
     cancelled: std.atomic.Value(bool) = .init(false),
     shutting_down: *const std.atomic.Value(bool),
     context: *anyopaque,
     report_fn: *const fn (*anyopaque, Progress) void,
     stage: Stage = .resolving,
+    duration_seconds: ?f64 = null,
+    output_seconds: ?f64 = null,
+    encode_speed: ?f64 = null,
 
     pub fn report(self: *Control, stage: Stage) void {
         self.stage = stage;
+        self.output_seconds = null;
+        self.encode_speed = null;
         self.report_fn(self.context, .{ .stage = stage });
     }
 
@@ -27,6 +40,10 @@ pub const Control = struct {
     }
 
     fn feed(self: *Control, line: []const u8) void {
+        if (self.stage == .converting and self.duration_seconds != null) {
+            self.feedConversion(std.mem.trimEnd(u8, line, "\r"));
+            return;
+        }
         if (!std.mem.startsWith(u8, line, "LMM-PROGRESS\t")) return;
         var fields = std.mem.splitScalar(u8, std.mem.trimEnd(u8, line, "\r"), '\t');
         _ = fields.next();
@@ -37,9 +54,31 @@ pub const Control = struct {
         const eta = finite(fields.next() orelse return);
         self.report_fn(self.context, .{ .stage = self.stage, .bytes = bytes, .total = total orelse estimate, .estimated = total == null and estimate != null, .speed = speed, .eta = eta });
     }
+
+    fn feedConversion(self: *Control, line: []const u8) void {
+        const i = std.mem.findScalar(u8, line, '=') orelse return;
+        const key = line[0..i];
+        const value = std.mem.trim(u8, line[i + 1 ..], " ");
+        if (std.mem.eql(u8, key, "out_time_us")) {
+            const us = finite(value) orelse return;
+            self.output_seconds = us / std.time.us_per_s;
+        } else if (std.mem.eql(u8, key, "speed")) {
+            self.encode_speed = finite(std.mem.trimEnd(u8, value, "x"));
+        } else if (std.mem.eql(u8, key, "progress")) {
+            const elapsed = self.output_seconds orelse return;
+            const duration = self.duration_seconds.?;
+            if (duration <= 0) return;
+            const speed = self.encode_speed orelse 0;
+            self.report_fn(self.context, .{
+                .stage = .converting,
+                .fraction = @min(1, elapsed / duration),
+                .eta = if (speed > 0) @max(0, duration - elapsed) / speed else null,
+            });
+        }
+    }
 };
 
-fn finite(value: []const u8) ?f64 {
+pub fn finite(value: []const u8) ?f64 {
     const parsed = std.fmt.parseFloat(f64, value) catch return null;
     return if (std.math.isFinite(parsed) and parsed >= 0) parsed else null;
 }
