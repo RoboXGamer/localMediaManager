@@ -22,12 +22,12 @@ pub const Tools = struct {
 
     pub fn run(self: Tools, arena: std.mem.Allocator, argv: []const []const u8, seconds: i64) !std.process.RunResult {
         if (self.control) |control| return transfer.run(arena, self.io, argv, seconds, control);
-        return std.process.run(arena, self.io, .{
-            .argv = argv,
-            .stdout_limit = .limited(24 * 1024 * 1024),
-            .stderr_limit = .limited(512 * 1024),
-            .timeout = .{ .duration = .{ .raw = .fromSeconds(seconds), .clock = .awake } },
-        });
+        // Resolution/inspection tools also belong to the engine's lifetime.
+        // Give them the same kill-on-close process group as transfers, even
+        // though they have no queue progress/cancellation control to report to.
+        var closing = std.atomic.Value(bool).init(false);
+        var control: transfer.Control = .{ .context = &closing, .report_fn = ignoreProgress, .shutting_down = &closing };
+        return transfer.run(arena, self.io, argv, seconds, &control);
     }
 
     pub fn duplicate(self: Tools, arena: std.mem.Allocator) !Tools {
@@ -38,6 +38,8 @@ pub const Tools = struct {
         return out;
     }
 };
+
+fn ignoreProgress(_: *anyopaque, _: transfer.Progress) void {}
 
 fn find(io: std.Io, arena: std.mem.Allocator, env: *const std.process.Environ.Map, executable: []const u8) ![]const u8 {
     const home = env.get("USERPROFILE") orelse return executable;

@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Local Media Manager for Instagram",
+  "version": "0.3.0",
+  "description": "Save media visible in Instagram to your Local Media Manager library.",
+  "permissions": ["activeTab", "scripting", "downloads"],
+  "action": { "default_popup": "popup.html" }
+}

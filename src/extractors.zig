@@ -109,9 +109,26 @@ fn youtube(tools: Tools, arena: std.mem.Allocator, source: router.Source, browse
     } };
 }
 
+fn instagramShare(tools: Tools, arena: std.mem.Allocator, source: router.Source) !?router.Source {
+    var current = source;
+    // Validate each redirect before making another request or passing a URL to an extractor.
+    for (0..4) |_| {
+        const result = try tools.run(arena, &.{
+            tools.curl, "--disable", "--silent",    "--show-error",    "--max-time", "12",
+            "--output", "NUL",       "--write-out", "%{redirect_url}", "--",         current.url,
+        }, 15);
+        if (!tools_mod.succeeded(result)) return null;
+        current = (try router.route(arena, result.stdout)) orelse return null;
+        if (current.platform != .instagram) return null;
+        if (current.instagram_kind != .share) return current;
+    }
+    return null;
+}
+
 fn instagram(tools: Tools, arena: std.mem.Allocator, source: router.Source, browser: ?assets.CookieBrowser) !Resolution {
+    const label = if (source.instagram_kind == .story) "Instagram Story" else "Instagram post";
     const result = try galleryRun(tools, arena, source.url, browser, &.{"--dump-json"}, 90);
-    if (!tools_mod.succeeded(result)) return .{ .failed = tools_mod.failure(result, "Instagram did not return the post. If you can view it while signed in, select your browser session.") };
+    if (!tools_mod.succeeded(result)) return .{ .failed = tools_mod.failure(result, "Instagram did not return the media. If you can view it while signed in, select your browser session.") };
     const root = try parse(arena, result.stdout);
     if (root != .array) return error.InvalidMetadata;
     var items: std.ArrayList(assets.Item) = .empty;
@@ -140,10 +157,10 @@ fn instagram(tools: Tools, arena: std.mem.Allocator, source: router.Source, brow
         });
     }
     if (items.items.len == 0) return .{ .failed = if (last_failure) |failure|
-        try std.fmt.allocPrint(arena, "Instagram could not open this post. Select a browser session if you can view it there. {s}", .{failure})
+        try std.fmt.allocPrint(arena, "{s} unavailable. Select a browser session if you can view it there. {s}", .{ label, failure })
     else
         "Instagram did not expose any media for this link." };
-    return .{ .ok = .{ .title = "Instagram post", .platform = .instagram, .source = source.url, .collection = items.items.len > 1, .items = items.items } };
+    return .{ .ok = .{ .title = label, .platform = .instagram, .source = source.url, .collection = items.items.len > 1, .items = items.items } };
 }
 
 pub const Song = struct {
@@ -231,12 +248,21 @@ pub fn resolve(tools: Tools, arena: std.mem.Allocator, location: []const u8, sou
     switch (source.platform) {
         .spotify => return spotify(tools, arena, location, source),
         .instagram => {
-            const gallery = instagram(tools, arena, source, browser) catch |err| switch (err) {
-                error.FileNotFound => return youtube(tools, arena, source, browser),
+            const target = if (source.instagram_kind == .share)
+                (try instagramShare(tools, arena, source)) orelse
+                    return .{ .failed = "Instagram did not redirect this share link to a supported post, Reel, or Story. Try its direct link." }
+            else
+                source;
+            const gallery = instagram(tools, arena, target, browser) catch |err| switch (err) {
+                error.FileNotFound => {
+                    if (target.instagram_kind == .story)
+                        return .{ .failed = "Install gallery-dl to open Instagram Stories." };
+                    return youtube(tools, arena, target, browser);
+                },
                 else => return err,
             };
-            if (gallery == .ok) return gallery;
-            const video = try youtube(tools, arena, source, browser);
+            if (gallery == .ok or target.instagram_kind == .story) return gallery;
+            const video = try youtube(tools, arena, target, browser);
             return if (video == .ok) video else gallery;
         },
         else => return youtube(tools, arena, source, browser),

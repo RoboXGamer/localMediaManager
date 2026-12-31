@@ -7,6 +7,26 @@ extern "kernel32" fn AssignProcessToJobObject(win.HANDLE, win.HANDLE) callconv(.
 extern "kernel32" fn TerminateJobObject(win.HANDLE, u32) callconv(.winapi) win.BOOL;
 extern "kernel32" fn ResumeThread(win.HANDLE) callconv(.winapi) u32;
 extern "kernel32" fn CloseHandle(win.HANDLE) callconv(.winapi) win.BOOL;
+extern "kernel32" fn SetInformationJobObject(win.HANDLE, u32, *const JobLimits, u32) callconv(.winapi) win.BOOL;
+
+const JobLimits = extern struct {
+    basic: extern struct {
+        process_time: i64 = 0,
+        job_time: i64 = 0,
+        flags: u32 = 0x2000,
+        min_working_set: usize = 0,
+        max_working_set: usize = 0,
+        active_processes: u32 = 0,
+        affinity: usize = 0,
+        priority: u32 = 0,
+        scheduling: u32 = 0,
+    } = .{},
+    io_counters: [6]u64 = @splat(0),
+    process_memory: usize = 0,
+    job_memory: usize = 0,
+    peak_process_memory: usize = 0,
+    peak_job_memory: usize = 0,
+};
 
 pub const Stage = enum { waiting_for_download, resolving, downloading, waiting_for_encoder, converting, tagging };
 pub const Progress = struct {
@@ -102,6 +122,10 @@ pub fn run(mem: std.mem.Allocator, io: Io, argv: []const []const u8, seconds: i6
     if (control.stopped()) return error.TransferCancelled;
     const job = CreateJobObjectW(null, null) orelse return error.ProcessGroupUnavailable;
     defer _ = CloseHandle(job);
+    // Engine crashes must kill the old downloader/encoder tree before the next
+    // engine retries its persisted jobs against the same partial files.
+    const limits: JobLimits = .{};
+    if (!SetInformationJobObject(job, 9, &limits, @sizeOf(JobLimits)).toBool()) return error.ProcessGroupUnavailable;
     var child = try std.process.spawn(io, .{
         .argv = argv,
         .stdin = .ignore,

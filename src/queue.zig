@@ -42,7 +42,30 @@ pub const Snapshot = struct {
     default_profile: ?profiles.Profile = null,
     jobs: []Job = &.{},
     batches: []Batch = &.{},
+    submissions: []Submission = &.{},
 };
+
+pub const Enqueued = struct { added: usize, job_ids: []const u64 };
+pub const Submission = struct { token: []const u8, fingerprint: u64, result: Enqueued };
+
+fn fingerprint(request: assets.Request) !u64 {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    var normalized = request;
+    normalized.id = 0;
+    normalized.token = null;
+    return std.hash.Wyhash.hash(0, try std.json.Stringify.valueAlloc(arena.allocator(), normalized, .{}));
+}
+
+pub fn submission(state: Snapshot, request: assets.Request) !?Enqueued {
+    const token = request.token orelse return null;
+    if (token.len == 0 or token.len > 128) return error.InvalidRequestId;
+    for (state.submissions) |saved| if (eq(saved.token, token)) {
+        if (saved.fingerprint != try fingerprint(request)) return error.RequestIdConflict;
+        return saved.result;
+    };
+    return null;
+}
 
 const Active = struct {
     id: u64 = 0,
@@ -84,8 +107,8 @@ pub const Scheduler = struct {
         var changed = false;
         for (state.jobs) |*job| {
             if (job.state == .running) {
-                job.state = .interrupted;
-                job.error_text = "The app closed during this job. Retry to resume the partial transfer where supported.";
+                job.state = .queued;
+                job.error_text = null;
                 changed = true;
             }
         }
@@ -129,12 +152,13 @@ pub const Scheduler = struct {
         return value;
     }
 
-    pub fn enqueue(self: *Scheduler, mem: std.mem.Allocator, request: assets.Request, preview: assets.Preview) !usize {
+    pub fn enqueue(self: *Scheduler, mem: std.mem.Allocator, request: assets.Request, preview: assets.Preview) !Enqueued {
         const io = self.engine.store.io;
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         if (self.closing.load(.acquire)) return error.QueueClosing;
         var state = try self.db.load(Snapshot, mem);
+        if (try submission(state, request)) |saved| return saved;
         const default = request.profile orelse state.default_profile orelse profiles.Profile.fromLegacy(request.format);
         if (request.action == .sync and (!preview.collection or preview.platform == .instagram)) return error.NotPlaylist;
         const batch_id = if (request.action == .sync) state.next_id else null;
@@ -146,17 +170,31 @@ pub const Scheduler = struct {
         var jobs: std.ArrayList(Job) = .empty;
         try jobs.appendSlice(mem, state.jobs);
         var added: usize = 0;
+        var job_ids: std.ArrayList(u64) = .empty;
         for (preview.items) |item| {
             const selection = for (request.selection) |value| {
                 if (eq(value.key, item.key)) break value;
             } else null;
-            if (batch_id == null and selection == null) continue;
+            if (batch_id == null and selection == null and request.action != .add) continue;
             var settings = if (selection) |value| value.profile orelse default else default;
             if (item.kind == .photo and settings.kind != .image) settings = .{ .kind = .image };
             if (item.kind == .track and settings.kind != .audio) settings = profiles.Profile.fromLegacy(.mp3);
             try settings.validate(item);
             const identity = try settings.identity(mem, item.key);
-            if (batch_id == null and try hasPending(mem, jobs.items, identity)) continue;
+            if (batch_id == null) {
+                var existing: ?u64 = null;
+                for (jobs.items) |pending| {
+                    if (pending.state != .queued and pending.state != .running) continue;
+                    if (eq(try pending.settings.identity(mem, pending.item.key), identity)) {
+                        existing = pending.id;
+                        break;
+                    }
+                }
+                if (existing) |pending_id| {
+                    try job_ids.append(mem, pending_id);
+                    continue;
+                }
+            }
             const id = state.next_id;
             state.next_id += 1;
             try jobs.append(mem, .{
@@ -170,12 +208,17 @@ pub const Scheduler = struct {
                 .browser = request.browser,
             });
             added += 1;
+            try job_ids.append(mem, id);
         }
-        if (added == 0) return 0;
+        const result: Enqueued = .{ .added = added, .job_ids = job_ids.items };
+        if (request.token) |token| {
+            const saved: Submission = .{ .token = token, .fingerprint = try fingerprint(request), .result = result };
+            state.submissions = try std.mem.concat(mem, Submission, &.{ state.submissions, &.{saved} });
+        } else if (added == 0) return result;
         state.jobs = jobs.items;
         try self.save(mem, &state);
         self.wake.broadcast(io);
-        return added;
+        return result;
     }
 
     pub fn command(self: *Scheduler, mem: std.mem.Allocator, request: assets.Request) !void {
@@ -201,8 +244,12 @@ pub const Scheduler = struct {
                 profile.source_url = "";
                 state.default_profile = profile;
             },
-            .queue_toggle => {
-                state.paused = !state.paused;
+            .queue_toggle, .queue_pause, .queue_resume => {
+                state.paused = switch (request.action) {
+                    .queue_pause => true,
+                    .queue_resume => false,
+                    else => !state.paused,
+                };
                 if (state.paused) for (&self.active) |*slot| {
                     if (slot.control == null or slot.intent == .cancel) continue;
                     slot.intent = .pause;
@@ -212,7 +259,7 @@ pub const Scheduler = struct {
             .job_cancel, .job_reorder, .job_retry => {
                 const ids: []const u64 = if (request.jobs.len > 0) request.jobs else &.{request.job};
                 for (ids) |job_id| {
-                    const job = jobById(&state, job_id) orelse continue;
+                    const job = jobById(&state, job_id) orelse return error.InvalidItem;
                     switch (request.action) {
                         .job_cancel => switch (job.state) {
                             .queued => job.state = .cancelled,
@@ -382,14 +429,6 @@ fn jobById(state: *Snapshot, id: u64) ?*Job {
         if (job.id == id) return job;
     }
     return null;
-}
-
-fn hasPending(mem: std.mem.Allocator, jobs: []const Job, key: []const u8) !bool {
-    for (jobs) |job| {
-        if (job.state != .queued and job.state != .running) continue;
-        if (eq(try job.settings.identity(mem, job.item.key), key)) return true;
-    }
-    return false;
 }
 
 fn hasRunning(mem: std.mem.Allocator, jobs: []const Job, key: []const u8) !bool {

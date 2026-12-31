@@ -1,7 +1,7 @@
 const std = @import("std");
 const electrobun = @import("electrobun");
 const bridge = @import("bridge.zig");
-const downloader = @import("downloader.zig");
+const Config = @import("runtime_paths.zig").Config;
 
 const app_name = "Local Media Manager";
 const page = "views://main/index.html";
@@ -65,7 +65,8 @@ pub fn main(init: std.process.Init) !void {
     defer info.deinit(allocator);
     var locations = try electrobun.Paths.resolve(allocator, info.borrowed());
     defer locations.deinit(allocator);
-    try bridge.init(&core, try downloader.Engine.init(electrobun.defaultIo(), init.arena.allocator(), init.environ_map, locations.downloads, locations.userData));
+    const config = try (Config{ .data = locations.userData, .downloads = locations.downloads }).absolute(electrobun.defaultIo(), init.arena.allocator());
+    try bridge.init(&core, config);
     defer bridge.deinit();
 
     const ui = try std.Thread.spawn(.{}, startUi, .{ &core, &paths });

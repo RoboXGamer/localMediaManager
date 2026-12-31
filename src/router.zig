@@ -1,7 +1,11 @@
 const std = @import("std");
 const Platform = @import("assets.zig").Platform;
 
-pub const Source = struct { platform: Platform, url: []const u8 };
+pub const Source = struct {
+    platform: Platform,
+    url: []const u8,
+    instagram_kind: enum { post, share, story } = .post,
+};
 
 fn safeId(id: []const u8) bool {
     if (id.len == 0 or id.len > 120) return false;
@@ -43,17 +47,38 @@ pub fn route(arena: std.mem.Allocator, url: []const u8) !?Source {
     var segments = std.mem.tokenizeScalar(u8, path, '/');
     const kind = segments.next() orelse return null;
     const id = segments.next() orelse "";
+    const detail = segments.next();
     if (segments.next() != null) return null;
     const eq = std.ascii.eqlIgnoreCase;
+
+    if (eq(host, "instagram.com") or eq(host, "www.instagram.com")) {
+        if (eq(kind, "stories")) {
+            if (id.len == 0 or id.len > 30 or std.mem.findNone(u8, id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") != null or
+                std.mem.eql(u8, id, ".") or std.mem.eql(u8, id, "..")) return null;
+            if (detail) |media_id| {
+                if (media_id.len > 20 or std.mem.findNone(u8, media_id, "0123456789") != null) return null;
+                return .{ .platform = .instagram, .instagram_kind = .story, .url = try std.fmt.allocPrint(arena, "https://www.instagram.com/stories/{s}/{s}/", .{ id, media_id }) };
+            }
+            if (eq(id, "highlights")) return null;
+            return .{ .platform = .instagram, .instagram_kind = .story, .url = try std.fmt.allocPrint(arena, "https://www.instagram.com/stories/{s}/", .{id}) };
+        }
+        if (eq(kind, "share")) {
+            if (!safeId(id)) return null;
+            const suffix = if (detail) |token| suffix: {
+                if ((!eq(id, "p") and !eq(id, "reel") and !eq(id, "reels") and !eq(id, "tv")) or !safeId(token)) return null;
+                break :suffix try std.fmt.allocPrint(arena, "{s}/{s}", .{ id, token });
+            } else id;
+            return .{ .platform = .instagram, .instagram_kind = .share, .url = try std.fmt.allocPrint(arena, "https://www.instagram.com/share/{s}", .{suffix}) };
+        }
+        if (detail != null or (!eq(kind, "p") and !eq(kind, "reel") and !eq(kind, "reels") and !eq(kind, "tv")) or !safeId(id)) return null;
+        const media = if (eq(kind, "reels")) "reel" else kind;
+        return .{ .platform = .instagram, .url = try std.fmt.allocPrint(arena, "https://www.instagram.com/{s}/{s}/", .{ media, id }) };
+    }
+    if (detail != null) return null;
 
     if (eq(host, "open.spotify.com")) {
         if ((!eq(kind, "track") and !eq(kind, "album") and !eq(kind, "playlist")) or !safeId(id)) return null;
         return .{ .platform = .spotify, .url = try std.fmt.allocPrint(arena, "https://open.spotify.com/{s}/{s}", .{ kind, id }) };
-    }
-    if (eq(host, "instagram.com") or eq(host, "www.instagram.com")) {
-        if ((!eq(kind, "p") and !eq(kind, "reel") and !eq(kind, "reels") and !eq(kind, "tv")) or !safeId(id)) return null;
-        const media = if (eq(kind, "reels")) "reel" else kind;
-        return .{ .platform = .instagram, .url = try std.fmt.allocPrint(arena, "https://www.instagram.com/{s}/{s}/", .{ media, id }) };
     }
     const platform: Platform = if (eq(host, "music.youtube.com")) .youtube_music else .youtube;
     if (eq(host, "youtu.be") and id.len == 0) return .{
@@ -83,4 +108,22 @@ pub fn route(arena: std.mem.Allocator, url: []const u8) !?Source {
         .url = try std.fmt.allocPrint(arena, "https://music.youtube.com/browse/{s}", .{id}),
     };
     return null;
+}
+
+test "Instagram share and Story routes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const mem = arena.allocator();
+    const share = (try route(mem, "https://www.instagram.com/share/Example?igsh=abc")).?;
+    try std.testing.expectEqual(.share, share.instagram_kind);
+    try std.testing.expectEqualStrings("https://www.instagram.com/share/Example", share.url);
+    const reel_share = (try route(mem, "https://instagram.com/share/reel/Example/")).?;
+    try std.testing.expectEqualStrings("https://www.instagram.com/share/reel/Example", reel_share.url);
+    const story = (try route(mem, "https://instagram.com/stories/example.user/12345?evlk=abc")).?;
+    try std.testing.expectEqual(.story, story.instagram_kind);
+    try std.testing.expectEqualStrings("https://www.instagram.com/stories/example.user/12345/", story.url);
+    try std.testing.expect((try route(mem, "https://instagram.com/stories/example.user/not-numeric")) == null);
+    try std.testing.expect((try route(mem, "https://example.com/stories/example.user/12345")) == null);
+    const reel = (try route(mem, "https://instagram.com/reels/Example")).?;
+    try std.testing.expectEqualStrings("https://www.instagram.com/reel/Example/", reel.url);
 }

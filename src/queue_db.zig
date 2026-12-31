@@ -58,6 +58,7 @@ pub const Database = struct {
         };
         try db.command("PRAGMA busy_timeout=5000");
         try db.command("PRAGMA journal_mode=WAL");
+        try db.command("PRAGMA synchronous=FULL");
         try db.command("CREATE TABLE IF NOT EXISTS scheduler (id INTEGER PRIMARY KEY CHECK (id=1), payload BLOB NOT NULL)");
         return db;
     }

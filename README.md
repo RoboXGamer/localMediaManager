@@ -30,6 +30,21 @@ Paste a YouTube, YouTube Music, Spotify, or Instagram link. The preview loads au
 
 Pausing the queue interrupts active subprocesses and holds waiting jobs. Resuming uses partial files when the downloader supports it. The scheduler persists queue settings, jobs, and history in app-scoped SQLite. It allows two transfers and one encoder at a time.
 
+## CLI and background downloads
+
+Source builds now include `bin/lmm.exe` and `bin/lmm-engine.exe` alongside the GUI. These changes are not in the older v0.0.1 release linked above. Extract the complete newly built portable archive before running either client.
+
+```powershell
+& ./LocalMediaManager/bin/lmm.exe add 'https://www.youtube.com/watch?v=VIDEO_ID'
+& ./LocalMediaManager/bin/lmm.exe add 'https://www.youtube.com/watch?v=VIDEO_ID' --format mp3 --wait --json
+& ./LocalMediaManager/bin/lmm.exe queue list --json
+& ./LocalMediaManager/bin/lmm.exe queue drain --wait
+```
+
+GUI and CLI connect to one automatically started background engine and share the same queue, settings, library and history. Closing a terminal or GUI window leaves accepted downloads running. The engine exits when idle without clients or runnable work; the next client starts it again. No service installation or administrator access is required.
+
+See [automation usage and architecture](docs/automation.md) for batch jobs, durable request IDs, pause behavior, exit codes and recovery limits.
+
 - **YouTube and YouTube Music** use yt-dlp for single videos, tracks, and lists.
 - **Instagram** uses gallery-dl for photos and mixed carousels, with a yt-dlp video fallback. Browser sessions are off by default. Choose Chrome, Edge, or Firefox only when the source requires your sign-in.
 - **Spotify** uses spotDL to resolve tracks, albums, and playlists, then match selected tracks against YouTube Music. The app keeps Spotify's title, artists, album, track and disc numbers, artwork, and available tags.
@@ -40,7 +55,7 @@ Provider access and metadata availability depend on the source. If spotDL needs 
 
 ## Architecture
 
-The Solid 2 and TypeScript UI is bundled by Vite and runs in Windows WebView2. Electrobun hosts the native Zig process and bridges UI commands to the download engine. SQLite stores queue settings, jobs, and history locally. The library reads media and playlists from disk and watches the download folder for changes.
+The Solid 2 and TypeScript UI is bundled by Vite and runs in Windows WebView2. Its Electrobun host and the console client send versioned JSON requests over a Windows named pipe restricted to the current user. One background engine owns the scheduler, exclusive queue lock, SQLite and library writes. The headless engine uses SDK path helpers without loading the GUI runtime. The GUI watches the download folder and polls engine snapshots for shared progress.
 
 ## Build from source
 
@@ -61,10 +76,20 @@ tar -xf artifacts/stable-win-x64-LocalMediaManager.tar.zst -C build/portable
 & ./build/portable/LocalMediaManager/bin/launcher.exe
 ```
 
+Packaging builds and stages the console client and engine automatically. To build just those binaries after Hutch has prepared the SDK/toolchain:
+
+```powershell
+powershell -NoProfile -File scripts/build-automation.ps1
+uv run tests/automation.py --bin build/automation/bin
+```
+
+The Windows integration checks use isolated data directories and an offline native provider fixture. They test real IPC, scheduling, persistence and filesystem commits without accessing provider accounts or the user's queue.
+
 ## Project layout
 
 - `src/main.zig` starts the native event loop and opens a window with the bundled UI.
-- `src/bridge.zig` dispatches UI commands through the local WebView bridge. `src/queue.zig` owns scheduling, job lifecycle, SQLite persistence, and serialized library writes.
+- `src/bridge.zig` forwards WebView commands to the shared engine. `src/cli.zig` implements the console client; `src/engine_client.zig`, `src/pipe.zig` and `src/protocol.zig` provide startup and local transport.
+- `src/engine_main.zig` owns background process lifetime. `src/application.zig` dispatches application commands independently of the UI. `src/queue.zig` owns scheduling, job lifecycle, SQLite persistence, submission receipts and serialized library writes.
 - `src/router.zig` and `src/extractors.zig` canonicalize URLs and normalize provider data.
 - `src/matcher.zig` resolves a Spotify track to a YouTube Music candidate through spotDL.
 - `src/profile.zig`, `src/downloader.zig`, and `src/export.zig` select source streams, transfer them, and create and probe the requested file.

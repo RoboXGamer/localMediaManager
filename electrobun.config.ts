@@ -10,4 +10,5 @@ export default {
     copy: { dist: "views/main" },
     win: { bundleCEF: false, bundleWGPU: false },
   },
+  scripts: { preBuild: "scripts/build-automation.ts", postBuild: "scripts/stage-automation.ts" },
 };
